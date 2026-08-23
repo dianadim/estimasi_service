@@ -45,7 +45,10 @@ Future<void> main() async {
 
   // URL project dibuat eksplisit agar APK tetap memiliki host Supabase
   // meskipun build tidak memakai --dart-define SUPABASE_URL.
-  await Supabase.initialize(url: ecoSupabaseUrl, anonKey: ecoSupabaseAnonKey);
+  await Supabase.initialize(
+    url: ecoSupabaseUrl,
+    publishableKey: ecoSupabaseAnonKey,
+  );
 
   runApp(const EstimasiServiceApp());
 }
@@ -195,6 +198,13 @@ class _EstimasiPageState extends State<EstimasiPage> {
   static const String _kunciEcoEstimasi = 'eco_estimasi_sa_v1';
   final List<Map<String, dynamic>> ecoEstimasi = [];
   RealtimeChannel? _ecoFindingsChannel;
+
+  // Pesanan sparepart SA <-> ECO Partman.
+  final List<Map<String, dynamic>> _pesananPart = [];
+  RealtimeChannel? _ecoPartOrdersChannel;
+  RealtimeChannel? _ecoPartOrderItemsChannel;
+  bool _loadingPesananPart = false;
+
   static const String _kSaAktif = 'eco_sa_aktif_v1';
   String _saIdAktif = 'sa1';
 
@@ -206,6 +216,20 @@ class _EstimasiPageState extends State<EstimasiPage> {
         return 'SA 3';
       default:
         return 'SA 1';
+    }
+  }
+
+  String get _namaSaAktifPesanan {
+    switch (_saIdAktif) {
+      case 'sa2':
+        final nama = namaSa2Controller.text.trim();
+        return nama.isEmpty ? 'DENDI' : nama;
+      case 'sa3':
+        final nama = namaSa3Controller.text.trim();
+        return nama.isEmpty ? 'ASEP' : nama;
+      default:
+        final nama = namaSa1Controller.text.trim();
+        return nama.isEmpty ? 'DIAN' : nama;
     }
   }
 
@@ -251,6 +275,7 @@ class _EstimasiPageState extends State<EstimasiPage> {
     setState(() => _saIdAktif = hasil);
     await _siapkanNotifikasiSa();
     await _sinkronTemuanCloud();
+    await _muatPesananPart();
   }
 
   final namaCustomerController = TextEditingController();
@@ -332,6 +357,8 @@ Terima kasih.
     await _siapkanNotifikasiSa();
     await _sinkronTemuanCloud();
     _dengarkanTemuanRealtime();
+    await _muatPesananPart();
+    _dengarkanPesananPartRealtime();
 
     final masterKosong = _jumlahSparePartLokal == 0 || _jumlahBahanLokal == 0;
 
@@ -499,8 +526,9 @@ Terima kasih.
                         }
                         setD(() => loading = true);
                         final data = await _cariMasterLokal(kategori, q);
-                        if (!dialogContext.mounted || mySerial != serial)
+                        if (!dialogContext.mounted || mySerial != serial) {
                           return;
+                        }
                         setD(() {
                           hasil = data;
                           loading = false;
@@ -924,6 +952,12 @@ Terima kasih.
     if (_ecoFindingsChannel != null) {
       unawaited(Supabase.instance.client.removeChannel(_ecoFindingsChannel!));
     }
+    if (_ecoPartOrdersChannel != null) {
+      unawaited(Supabase.instance.client.removeChannel(_ecoPartOrdersChannel!));
+    }
+    if (_ecoPartOrderItemsChannel != null) {
+      unawaited(Supabase.instance.client.removeChannel(_ecoPartOrderItemsChannel!));
+    }
     super.dispose();
   }
 
@@ -1244,14 +1278,16 @@ Terima kasih.
       int jumlahSp = 0;
       for (int i = 1; i < sp.maxRows; i++) {
         final row = sp.row(i);
-        if (cellText(row, 1).isNotEmpty || cellText(row, 2).isNotEmpty)
+        if (cellText(row, 1).isNotEmpty || cellText(row, 2).isNotEmpty) {
           jumlahSp++;
+        }
       }
       int jumlahBh = 0;
       for (int i = 1; i < bh.maxRows; i++) {
         final row = bh.row(i);
-        if (cellText(row, 0).isNotEmpty || cellText(row, 1).isNotEmpty)
+        if (cellText(row, 0).isNotEmpty || cellText(row, 1).isNotEmpty) {
           jumlahBh++;
+        }
       }
       if (jumlahSp == 0 || jumlahBh == 0) {
         throw const FormatException(
@@ -1587,7 +1623,7 @@ Terima kasih.
                   );
                 }
                 await simpanDatabaseManual();
-                if (!mounted) return;
+                if (!mounted || !dialogContext.mounted) return;
 
                 setState(() {
                   itemEstimasi.add(
@@ -1602,7 +1638,9 @@ Terima kasih.
                   );
                 });
 
-                Navigator.pop(dialogContext);
+                if (dialogContext.mounted) {
+                  Navigator.pop(dialogContext);
+                }
               },
               child: const Text('Tambahkan'),
             ),
@@ -2070,7 +2108,7 @@ Terima kasih.
                   setState(() {});
                   setD(() {});
                 } catch (err) {
-                  if (!mounted) return;
+                  if (!context.mounted) return;
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(content: Text('Gagal menghapus data: $err')),
                   );
@@ -2225,8 +2263,9 @@ Terima kasih.
                             ? KategoriEstimasi.sparePart
                             : KategoriEstimasi.bahan;
                         final data = await _cariMasterLokal(kategori, q);
-                        if (!dialogContext.mounted || mySerial != serialMaster)
+                        if (!dialogContext.mounted || mySerial != serialMaster) {
                           return;
+                        }
                         setD(() {
                           hasilMaster = data;
                           loadingMaster = false;
@@ -2585,8 +2624,9 @@ Terima kasih.
     if (kategori == KategoriEstimasi.jasa) {
       for (final data in jasaDatabase) {
         if (data.nama.toLowerCase() == nama.toLowerCase() &&
-            data.tipeKendaraan.toLowerCase() == tipe.toLowerCase())
+            data.tipeKendaraan.toLowerCase() == tipe.toLowerCase()) {
           return data.harga;
+        }
       }
       return hargaLama;
     }
@@ -3236,11 +3276,18 @@ Terima kasih.
         importance: Importance.max,
         playSound: true,
       );
-      await _localNotifications
-          .resolvePlatformSpecificImplementation<
-            AndroidFlutterLocalNotificationsPlugin
-          >()
-          ?.createNotificationChannel(channel);
+      final androidNotifications = _localNotifications
+          .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+      await androidNotifications?.createNotificationChannel(channel);
+
+      const partOrderChannel = AndroidNotificationChannel(
+        'eco_part_order_sa',
+        'Pesanan Sparepart SA',
+        description: 'Notifikasi perubahan status pesanan sparepart oleh Partman',
+        importance: Importance.max,
+        playSound: true,
+      );
+      await androidNotifications?.createNotificationChannel(partOrderChannel);
 
       final token = await messaging.getToken();
       if (token == null || token.isEmpty) {
@@ -3422,174 +3469,6 @@ Terima kasih.
       if (mounted) setState(() {});
     } catch (e) {
       debugPrint('SINKRON TEMUAN CLOUD ERROR: $e');
-    }
-  }
-
-  Future<void> _isiPartOlehSa(Map<String, dynamic> finding) async {
-    DatabaseItem? partTerpilih;
-    var hasilCari = <DatabaseItem>[];
-    var loadingCari = false;
-    var serialCari = 0;
-    final cariC = TextEditingController(
-      text: (finding['kode_part'] ?? finding['nama_part'] ?? '').toString(),
-    );
-
-    final hasil = await showDialog<Map<String, dynamic>>(
-      context: context,
-      builder: (dc) => StatefulBuilder(
-        builder: (context, setD) => AlertDialog(
-          title: const Text('Pilih Spare Part dari Master'),
-          content: SizedBox(
-            width: MediaQuery.sizeOf(context).width < 600
-                ? MediaQuery.sizeOf(context).width * 0.88
-                : 620,
-            height: MediaQuery.sizeOf(context).height < 700 ? 470 : 560,
-            child: Column(
-              children: [
-                TextField(
-                  controller: cariC,
-                  autofocus: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Cari nama atau kode part',
-                    hintText: 'Contoh: OIL FILTER atau 15601...',
-                    prefixIcon: Icon(Icons.search),
-                  ),
-                  onChanged: (value) async {
-                    final mySerial = ++serialCari;
-                    final q = value.trim();
-                    if (q.isEmpty) {
-                      setD(() {
-                        hasilCari = [];
-                        loadingCari = false;
-                        partTerpilih = null;
-                      });
-                      return;
-                    }
-                    setD(() => loadingCari = true);
-                    final data = await _cariMasterLokal(
-                      KategoriEstimasi.sparePart,
-                      q,
-                    );
-                    if (!dc.mounted || mySerial != serialCari) return;
-                    setD(() {
-                      hasilCari = data;
-                      loadingCari = false;
-                    });
-                  },
-                ),
-                const SizedBox(height: 10),
-                if (partTerpilih != null)
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(12),
-                    margin: const EdgeInsets.only(bottom: 8),
-                    decoration: BoxDecoration(
-                      color: biruMuda,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          partTerpilih!.nama,
-                          style: const TextStyle(fontWeight: FontWeight.bold),
-                        ),
-                        Text('Kode: ${partTerpilih!.kode}'),
-                        if (partTerpilih!.tipeKendaraan.isNotEmpty)
-                          Text('Tipe: ${partTerpilih!.tipeKendaraan}'),
-                        Text(
-                          'Harga: ${rupiah(partTerpilih!.harga.toDouble())}',
-                        ),
-                      ],
-                    ),
-                  ),
-                Expanded(
-                  child: loadingCari
-                      ? const Center(child: CircularProgressIndicator())
-                      : hasilCari.isEmpty
-                      ? const Center(
-                          child: Text(
-                            'Ketik nama atau kode part untuk mencari master Spare Part.',
-                            textAlign: TextAlign.center,
-                          ),
-                        )
-                      : ListView.separated(
-                          itemCount: hasilCari.length,
-                          separatorBuilder: (_, __) => const Divider(height: 1),
-                          itemBuilder: (_, i) {
-                            final item = hasilCari[i];
-                            final dipilih =
-                                partTerpilih?.kode == item.kode &&
-                                partTerpilih?.tipeKendaraan ==
-                                    item.tipeKendaraan;
-                            return ListTile(
-                              selected: dipilih,
-                              leading: Icon(
-                                dipilih
-                                    ? Icons.check_circle
-                                    : Icons.settings_outlined,
-                                color: dipilih ? biruUtama : null,
-                              ),
-                              title: Text(
-                                item.nama,
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              subtitle: Text(
-                                item.tipeKendaraan.isEmpty
-                                    ? 'Kode: ${item.kode}'
-                                    : 'Kode: ${item.kode} • Tipe: ${item.tipeKendaraan}',
-                              ),
-                              trailing: Text(rupiah(item.harga.toDouble())),
-                              onTap: () => setD(() => partTerpilih = item),
-                            );
-                          },
-                        ),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dc),
-              child: const Text('Batal'),
-            ),
-            FilledButton(
-              onPressed: partTerpilih == null
-                  ? null
-                  : () => Navigator.pop(dc, {
-                      'kode_part': partTerpilih!.kode,
-                      'nama_part': partTerpilih!.nama,
-                      'harga_part': partTerpilih!.harga,
-                    }),
-              child: const Text('Pilih & Simpan'),
-            ),
-          ],
-        ),
-      ),
-    );
-    cariC.dispose();
-    if (hasil == null) return;
-    final id = finding['id'];
-    if (id == null) return;
-    try {
-      await Supabase.instance.client
-          .from('eco_findings')
-          .update({...hasil, 'harga_diisi_oleh': 'sa'})
-          .eq('id', id);
-      await _sinkronTemuanCloud();
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Spare Part master berhasil dipilih oleh SA'),
-        ),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('Gagal menyimpan data part: $e')));
     }
   }
 
@@ -3836,7 +3715,7 @@ Terima kasih.
     StateSetter setD,
   ) async {
     final master = await _pilihMasterTemuan(kategori);
-    if (master == null) return;
+    if (master == null || !mounted) return;
     final qtyC = TextEditingController(text: '1');
     final diskonC = TextEditingController(text: '0');
     final ok = await showDialog<bool>(
@@ -4131,8 +4010,9 @@ Terima kasih.
   Future<String?> _urlFotoTemuan(String path) async {
     final value = path.trim();
     if (value.isEmpty || value == '-') return null;
-    if (value.startsWith('http://') || value.startsWith('https://'))
+    if (value.startsWith('http://') || value.startsWith('https://')) {
       return value;
+    }
     try {
       return await Supabase.instance.client.storage
           .from('eco-findings')
@@ -4212,8 +4092,9 @@ Terima kasih.
       _kTemplateWaTemuan,
       value.isEmpty ? _templateWaTemuanDefault : value,
     );
-    if (value.isEmpty)
+    if (value.isEmpty) {
       templateWaTemuanController.text = _templateWaTemuanDefault;
+    }
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('Template pesan WhatsApp tersimpan')),
@@ -4835,62 +4716,6 @@ Terima kasih.
     );
   }
 
-  Future<void> _pilihTemuanUntukPdf(Map<String, dynamic> order) async {
-    final semua = ((order['temuan'] as List?) ?? const [])
-        .whereType<Map>()
-        .map((e) => Map<String, dynamic>.from(e))
-        .toList();
-    if (semua.isEmpty) return;
-    final pilih = <int>{for (var i = 0; i < semua.length; i++) i};
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (dc) => StatefulBuilder(
-        builder: (context, setD) => AlertDialog(
-          title: const Text('Pilih Temuan yang Akan Dikirim'),
-          content: SizedBox(
-            width: 520,
-            child: ListView.builder(
-              shrinkWrap: true,
-              itemCount: semua.length,
-              itemBuilder: (_, i) => CheckboxListTile(
-                value: pilih.contains(i),
-                title: Text('Temuan ${i + 1}'),
-                subtitle: Text(
-                  (semua[i]['kondisi'] ?? semua[i]['keterangan'] ?? '-')
-                      .toString(),
-                ),
-                onChanged: (v) =>
-                    setD(() => v == true ? pilih.add(i) : pilih.remove(i)),
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dc, false),
-              child: const Text('Batal'),
-            ),
-            FilledButton(
-              onPressed: pilih.isEmpty ? null : () => Navigator.pop(dc, true),
-              child: const Text('Buat PDF'),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (ok == true) {
-      await _buatPdfTemuan(order, [
-        for (final i in pilih.toList()..sort()) semua[i],
-      ]);
-    }
-  }
-
-  bool _orderSudahDirelease(Map<String, dynamic> order) {
-    final status = (order['status'] ?? '').toString().toLowerCase();
-    return status == 'pdf direlease' ||
-        status == 'pdf_released' ||
-        status == 'released';
-  }
-
   String? _storagePathFotoTemuan(dynamic raw) {
     final value = (raw ?? '').toString().trim();
     if (value.isEmpty || value == '-') return null;
@@ -5033,6 +4858,7 @@ Terima kasih.
       return;
     }
 
+    if (!mounted) return;
     final dipilih = <String>{};
     final konfirmasi = await showDialog<bool>(
       context: context,
@@ -5424,16 +5250,32 @@ Terima kasih.
                                   ),
                                 ),
                                 const SizedBox(height: 10),
-                                Align(
-                                  alignment: Alignment.centerLeft,
-                                  child: OutlinedButton.icon(
-                                    onPressed: () {
-                                      Navigator.pop(dc);
-                                      _bukaEditorTemuan(data, f);
-                                    },
-                                    icon: const Icon(Icons.edit_outlined),
-                                    label: const Text('Isi Estimasi'),
-                                  ),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 8,
+                                  children: [
+                                    OutlinedButton.icon(
+                                      onPressed: () {
+                                        Navigator.pop(dc);
+                                        _bukaEditorTemuan(data, f);
+                                      },
+                                      icon: const Icon(Icons.edit_outlined),
+                                      label: const Text('Isi Estimasi'),
+                                    ),
+                                    FilledButton.tonalIcon(
+                                      onPressed: () {
+                                        Navigator.pop(dc);
+                                        _buatPesananPart(
+                                          ecoOrder: data,
+                                          finding: f,
+                                        );
+                                      },
+                                      icon: const Icon(
+                                        Icons.add_shopping_cart_outlined,
+                                      ),
+                                      label: const Text('Pesan Sparepart'),
+                                    ),
+                                  ],
                                 ),
                               ],
                             ),
@@ -5472,6 +5314,1061 @@ Terima kasih.
   }
 
   // ============================================================
+  // PESANAN SPAREPART SA <-> ECO PARTMAN
+  // ============================================================
+
+  String _formatTanggalPesanan(dynamic value) {
+    final raw = (value ?? '').toString().trim();
+    if (raw.isEmpty) return '-';
+    final parsed = DateTime.tryParse(raw);
+    if (parsed == null) return raw;
+    String d(int v) => v.toString().padLeft(2, '0');
+    return '${d(parsed.day)}/${d(parsed.month)}/${parsed.year}';
+  }
+
+  String _tanggalSql(DateTime value) {
+    String d(int v) => v.toString().padLeft(2, '0');
+    return '${value.year}-${d(value.month)}-${d(value.day)}';
+  }
+
+  String _labelStatusPesanan(String status) {
+    switch (status) {
+      case 'IN_TRANSIT':
+        return 'IN TRANSIT';
+      case 'ARRIVED':
+        return 'ARRIVED';
+      default:
+        return 'PROCESS';
+    }
+  }
+
+  String _labelDeposit(String status) =>
+      status == 'DEPOSIT_PAID' ? 'Deposit Paid' : 'No Deposit';
+
+  Color _warnaStatusPesanan(String status) {
+    switch (status) {
+      case 'IN_TRANSIT':
+        return Colors.orange.shade800;
+      case 'ARRIVED':
+        return Colors.green.shade700;
+      default:
+        return biruUtama;
+    }
+  }
+
+  List<Map<String, dynamic>> _itemsPesanan(Map<String, dynamic> order) {
+    final raw = order['eco_part_order_items'];
+    if (raw is! List) return const [];
+    return raw
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+  }
+
+  Future<void> _muatPesananPart() async {
+    if (mounted) setState(() => _loadingPesananPart = true);
+    try {
+      final rows = await Supabase.instance.client
+          .from('eco_part_orders')
+          .select('*, eco_part_order_items(*)')
+          .eq('sa_id', _saIdAktif)
+          .order('created_at', ascending: false);
+
+      final data = (rows as List)
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+
+      if (!mounted) return;
+      setState(() {
+        _pesananPart
+          ..clear()
+          ..addAll(data);
+      });
+    } catch (e) {
+      debugPrint('MUAT PESANAN PART ERROR: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Gagal memuat pesanan sparepart: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _loadingPesananPart = false);
+    }
+  }
+
+  void _dengarkanPesananPartRealtime() {
+    final client = Supabase.instance.client;
+
+    if (_ecoPartOrdersChannel != null) {
+      unawaited(client.removeChannel(_ecoPartOrdersChannel!));
+    }
+    if (_ecoPartOrderItemsChannel != null) {
+      unawaited(client.removeChannel(_ecoPartOrderItemsChannel!));
+    }
+
+    _ecoPartOrdersChannel = client
+        .channel('estimasi-sa-part-orders')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'eco_part_orders',
+          callback: (payload) {
+            final record = payload.newRecord.isNotEmpty
+                ? payload.newRecord
+                : payload.oldRecord;
+            if ((record['sa_id'] ?? '').toString() != _saIdAktif) return;
+
+            final statusLama =
+                (payload.oldRecord['order_status'] ?? '').toString();
+            final statusBaru =
+                (payload.newRecord['order_status'] ?? '').toString();
+
+            if (statusBaru.isNotEmpty &&
+                statusLama.isNotEmpty &&
+                statusLama != statusBaru) {
+              final customer =
+                  (record['customer_name'] ?? 'Customer').toString();
+              final nopol = (record['nomor_polisi'] ?? '-').toString();
+              unawaited(
+                _localNotifications.show(
+                  id: DateTime.now()
+                      .millisecondsSinceEpoch
+                      .remainder(100000),
+                  title: statusBaru == 'ARRIVED'
+                      ? 'Sparepart Sudah Tiba'
+                      : 'Status Pesanan Diperbarui',
+                  body:
+                      '$customer • $nopol • ${_labelStatusPesanan(statusBaru)}',
+                  notificationDetails: const NotificationDetails(
+                    android: AndroidNotificationDetails(
+                      'eco_part_order_sa',
+                      'Pesanan Sparepart SA',
+                      channelDescription:
+                          'Notifikasi perubahan status pesanan sparepart oleh Partman',
+                      importance: Importance.max,
+                      priority: Priority.high,
+                      playSound: true,
+                    ),
+                  ),
+                ),
+              );
+            }
+            unawaited(_muatPesananPart());
+          },
+        )
+        .subscribe();
+
+    _ecoPartOrderItemsChannel = client
+        .channel('estimasi-sa-part-order-items')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'eco_part_order_items',
+          callback: (_) => unawaited(_muatPesananPart()),
+        )
+        .subscribe();
+  }
+
+  Future<void> _buatPesananPart({
+    Map<String, dynamic>? ecoOrder,
+    Map<String, dynamic>? finding,
+  }) async {
+    final nama = (ecoOrder?['namaCustomer'] ?? namaCustomerController.text)
+        .toString()
+        .trim();
+    final nopol = (ecoOrder?['noPolisi'] ?? noPolisiController.text)
+        .toString()
+        .trim();
+    final telepon = (ecoOrder?['noTelepon'] ?? noTeleponController.text)
+        .toString()
+        .trim();
+    final tipe = (ecoOrder?['tipeKendaraan'] ?? tipeKendaraanController.text)
+        .toString()
+        .trim();
+    final rangka = (ecoOrder?['noRangka'] ?? noRangkaController.text)
+        .toString()
+        .trim();
+
+    if (nama.isEmpty || nopol.isEmpty || tipe.isEmpty || rangka.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Lengkapi Nama Customer, Nomor Polisi, Tipe Kendaraan, dan Nomor Rangka terlebih dahulu.',
+          ),
+        ),
+      );
+      return;
+    }
+
+    final findingId = (finding?['id'] ?? '').toString().trim();
+    if (findingId.isNotEmpty &&
+        _pesananPart.any(
+          (e) => (e['finding_id'] ?? '').toString() == findingId,
+        )) {
+      if (mounted) {
+        setState(() => _tabAktif = 6);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Temuan ini sudah memiliki pesanan sparepart.'),
+          ),
+        );
+      }
+      return;
+    }
+
+    var tanggalPesan = DateTime.now();
+    var depositStatus = 'NO_DEPOSIT';
+    final catatanController = TextEditingController();
+    final namaPartControllers = <TextEditingController>[];
+    final qtyControllers = <TextEditingController>[];
+
+    void tambahBaris({String namaPart = '', String qty = '1'}) {
+      namaPartControllers.add(TextEditingController(text: namaPart));
+      qtyControllers.add(TextEditingController(text: qty));
+    }
+
+    String namaAwal = '';
+    String qtyAwal = '1';
+    if (finding != null) {
+      final partEstimasi = _temuanList(finding, 'estimasi_sparepart');
+      if (partEstimasi.isNotEmpty) {
+        namaAwal =
+            (partEstimasi.first['nama'] ?? '').toString().trim();
+        qtyAwal =
+            (partEstimasi.first['qty'] ?? finding['quantity'] ?? 1)
+                .toString();
+      } else {
+        namaAwal =
+            (finding['nama_part'] ?? finding['kondisi'] ?? '')
+                .toString()
+                .trim();
+        qtyAwal = (finding['quantity'] ?? 1).toString();
+      }
+    }
+    tambahBaris(namaPart: namaAwal, qty: qtyAwal);
+
+    final hasil = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (dc) => StatefulBuilder(
+        builder: (context, setD) {
+          return AlertDialog(
+            insetPadding: const EdgeInsets.all(12),
+            title: const Text(
+              'Buat Pesanan Sparepart',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+            content: SizedBox(
+              width: 680,
+              height: MediaQuery.sizeOf(dc).height * 0.72,
+              child: ListView(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: biruMuda,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          nama,
+                          style: const TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text('$nopol • $tipe'),
+                        Text('Nomor Rangka: $rangka'),
+                        Text('SA: $_namaSaAktifPesanan'),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          icon:
+                              const Icon(Icons.calendar_month_outlined),
+                          label: Text(
+                            'Tanggal: ${_formatTanggalPesanan(tanggalPesan.toIso8601String())}',
+                          ),
+                          onPressed: () async {
+                            final picked = await showDatePicker(
+                              context: dc,
+                              initialDate: tanggalPesan,
+                              firstDate: DateTime(2020),
+                              lastDate: DateTime.now()
+                                  .add(const Duration(days: 365)),
+                            );
+                            if (picked != null) {
+                              setD(() => tanggalPesan = picked);
+                            }
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: DropdownButtonFormField<String>(
+                          initialValue: depositStatus,
+                          decoration: const InputDecoration(
+                            labelText: 'Deposit',
+                            prefixIcon: Icon(Icons.payments_outlined),
+                          ),
+                          items: const [
+                            DropdownMenuItem(
+                              value: 'NO_DEPOSIT',
+                              child: Text('No Deposit'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'DEPOSIT_PAID',
+                              child: Text('Deposit Paid'),
+                            ),
+                          ],
+                          onChanged: (value) {
+                            if (value != null) {
+                              setD(() => depositStatus = value);
+                            }
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  const Text(
+                    'Sparepart yang diminta',
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 16,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'SA cukup mengisi nama/jenis part dan quantity. Kode serta harga akan dilengkapi Partman.',
+                    style: TextStyle(color: Colors.black54),
+                  ),
+                  const SizedBox(height: 10),
+                  ...List.generate(
+                    namaPartControllers.length,
+                    (i) => Card(
+                      elevation: 0,
+                      color: Colors.grey.shade50,
+                      margin: const EdgeInsets.only(bottom: 8),
+                      child: Padding(
+                        padding: const EdgeInsets.all(10),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              flex: 4,
+                              child: TextField(
+                                controller: namaPartControllers[i],
+                                decoration: InputDecoration(
+                                  labelText:
+                                      'Nama / Permintaan Part ${i + 1}',
+                                  prefixIcon: const Icon(
+                                    Icons.inventory_2_outlined,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            SizedBox(
+                              width: 105,
+                              child: TextField(
+                                controller: qtyControllers[i],
+                                keyboardType:
+                                    const TextInputType.numberWithOptions(
+                                  decimal: true,
+                                ),
+                                decoration:
+                                    const InputDecoration(labelText: 'Qty'),
+                              ),
+                            ),
+                            if (namaPartControllers.length > 1) ...[
+                              const SizedBox(width: 4),
+                              IconButton(
+                                tooltip: 'Hapus item',
+                                onPressed: () => setD(() {
+                                  namaPartControllers
+                                      .removeAt(i)
+                                      .dispose();
+                                  qtyControllers
+                                      .removeAt(i)
+                                      .dispose();
+                                }),
+                                icon: const Icon(
+                                  Icons.delete_outline,
+                                  color: Colors.red,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      onPressed: () => setD(() => tambahBaris()),
+                      icon: const Icon(Icons.add),
+                      label: const Text('Tambah Sparepart'),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: catatanController,
+                    minLines: 2,
+                    maxLines: 4,
+                    decoration: const InputDecoration(
+                      labelText: 'Catatan SA (opsional)',
+                      prefixIcon: Icon(Icons.notes_outlined),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dc),
+                child: const Text('Batal'),
+              ),
+              FilledButton.icon(
+                onPressed: () {
+                  final items = <Map<String, dynamic>>[];
+                  for (var i = 0;
+                      i < namaPartControllers.length;
+                      i++) {
+                    final namaPart =
+                        namaPartControllers[i].text.trim();
+                    final qty = double.tryParse(
+                          qtyControllers[i]
+                              .text
+                              .trim()
+                              .replaceAll(',', '.'),
+                        ) ??
+                        0;
+                    if (namaPart.isEmpty || qty <= 0) continue;
+                    items.add({
+                      'request_name': namaPart,
+                      'quantity': qty,
+                    });
+                  }
+                  if (items.isEmpty) {
+                    ScaffoldMessenger.of(dc).showSnackBar(
+                      const SnackBar(
+                        content: Text(
+                          'Isi minimal satu sparepart dan quantity yang valid.',
+                        ),
+                      ),
+                    );
+                    return;
+                  }
+                  Navigator.pop(dc, {
+                    'tanggal': tanggalPesan,
+                    'deposit': depositStatus,
+                    'catatan': catatanController.text.trim(),
+                    'items': items,
+                  });
+                },
+                icon: const Icon(Icons.send_outlined),
+                label: const Text('Kirim ke Partman'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    for (final c in namaPartControllers) {
+      c.dispose();
+    }
+    for (final c in qtyControllers) {
+      c.dispose();
+    }
+    catatanController.dispose();
+
+    if (hasil == null) return;
+
+    try {
+      final params = <String, dynamic>{
+        'p_customer_name': nama,
+        'p_nomor_polisi': nopol,
+        'p_tipe_kendaraan': tipe,
+        'p_nomor_rangka': rangka,
+        'p_nomor_telepon': telepon,
+        'p_sa_id': _saIdAktif,
+        'p_nama_sa': _namaSaAktifPesanan,
+        'p_order_date':
+            _tanggalSql(hasil['tanggal'] as DateTime),
+        'p_deposit_status': hasil['deposit'],
+        'p_sa_note': hasil['catatan'],
+        'p_items': hasil['items'],
+        'p_eco_order_id': ecoOrder?['id'],
+        'p_finding_id': finding?['id'],
+      };
+
+      await Supabase.instance.client.rpc(
+        'eco_create_part_order',
+        params: params,
+      );
+      await _muatPesananPart();
+
+      if (!mounted) return;
+      setState(() => _tabAktif = 6);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Pesanan berhasil dikirim ke ECO Partman.',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Gagal membuat pesanan sparepart: $e'),
+        ),
+      );
+    }
+  }
+
+  Future<void> _kirimWaPesananReady(
+    Map<String, dynamic> order,
+  ) async {
+    if ((order['order_status'] ?? '').toString() != 'ARRIVED') {
+      return;
+    }
+
+    final nomor = _normalisasiNomorWa(
+      (order['nomor_telepon'] ?? '').toString(),
+    );
+    if (nomor.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content:
+              Text('Nomor WhatsApp customer belum tersedia.'),
+        ),
+      );
+      return;
+    }
+
+    final items = _itemsPesanan(order);
+    final daftarPart = items.map((item) {
+      final namaFinal =
+          (item['part_name'] ?? '').toString().trim();
+      final nama = namaFinal.isNotEmpty
+          ? namaFinal
+          : (item['request_name'] ?? 'Sparepart')
+              .toString()
+              .trim();
+      final qty = (item['quantity'] ?? 1).toString();
+      return '• $nama (Qty $qty)';
+    }).join('\n');
+
+    final customer =
+        (order['customer_name'] ?? '').toString();
+    final namaSa =
+        (order['nama_sa'] ?? _namaSaAktifPesanan).toString();
+    final tipe =
+        (order['tipe_kendaraan'] ?? '-').toString();
+    final nopol =
+        (order['nomor_polisi'] ?? '-').toString();
+    final bagianPart =
+        daftarPart.isEmpty ? '' : '\n$daftarPart\n';
+
+    final pesanAwal =
+        'Halo Bapak/Ibu $customer 👋\n\n'
+        'Saya $namaSa, Service Advisor Daihatsu Purwakarta.\n\n'
+        'Kami informasikan bahwa sparepart pesanan untuk kendaraan:\n'
+        '🚗 $tipe\n'
+        '🔢 $nopol\n'
+        '$bagianPart'
+        'saat ini sudah tiba dan tersedia di dealer.\n\n'
+        'Bapak/Ibu dapat menghubungi kami untuk mengatur jadwal pemasangan.\n\n'
+        'Terima kasih 🙏';
+
+    final pesan = await _editPesanWaSebelumKirim(pesanAwal);
+    if (pesan == null || pesan.trim().isEmpty) return;
+
+    final uri = Uri.parse(
+      'https://wa.me/$nomor?text=${Uri.encodeComponent(pesan.trim())}',
+    );
+    final berhasil = await launchUrl(
+      uri,
+      mode: LaunchMode.externalApplication,
+    );
+
+    if (!berhasil) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('WhatsApp tidak dapat dibuka.'),
+          ),
+        );
+      }
+      return;
+    }
+
+    if (!mounted) return;
+    final sudahDikirim = await showDialog<bool>(
+      context: context,
+      builder: (dc) => AlertDialog(
+        title: const Text('Konfirmasi Pemberitahuan'),
+        content: const Text(
+          'Apakah pesan WhatsApp kepada customer sudah dikirim?\n\n'
+          'Pilih Ya untuk mencatat customer sudah diberi informasi bahwa sparepart telah tiba.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dc, false),
+            child: const Text('Belum'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dc, true),
+            child: const Text('Ya, Sudah'),
+          ),
+        ],
+      ),
+    );
+    if (sudahDikirim != true) return;
+
+    try {
+      await Supabase.instance.client.rpc(
+        'eco_mark_part_order_customer_notified',
+        params: {
+          'p_order_id': order['id'],
+          'p_sa_name': _namaSaAktifPesanan,
+        },
+      );
+      await _muatPesananPart();
+    } catch (e) {
+      debugPrint('TANDAI CUSTOMER NOTIFIED ERROR: $e');
+    }
+  }
+
+  void _bukaDetailPesananPart(
+    Map<String, dynamic> order,
+  ) {
+    final items = _itemsPesanan(order);
+    final status =
+        (order['order_status'] ?? 'PROCESS').toString();
+
+    showDialog<void>(
+      context: context,
+      builder: (dc) => AlertDialog(
+        insetPadding: const EdgeInsets.all(12),
+        title: const Text(
+          'Detail Pesanan Sparepart',
+          style: TextStyle(fontWeight: FontWeight.bold),
+        ),
+        content: SizedBox(
+          width: 680,
+          height: MediaQuery.sizeOf(dc).height * 0.70,
+          child: ListView(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: biruMuda,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      (order['customer_name'] ?? '-').toString(),
+                      style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 18,
+                      ),
+                    ),
+                    Text(
+                      'Nomor Polisi: ${order['nomor_polisi'] ?? '-'}',
+                    ),
+                    Text(
+                      'Tipe Kendaraan: ${order['tipe_kendaraan'] ?? '-'}',
+                    ),
+                    Text(
+                      'Nomor Rangka: ${order['nomor_rangka'] ?? '-'}',
+                    ),
+                    Text(
+                      'Tanggal Pesan: ${_formatTanggalPesanan(order['order_date'])}',
+                    ),
+                    Text('SA: ${order['nama_sa'] ?? '-'}'),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        Chip(
+                          label: Text(
+                            _labelDeposit(
+                              (order['deposit_status'] ?? '')
+                                  .toString(),
+                            ),
+                          ),
+                        ),
+                        Chip(
+                          label:
+                              Text(_labelStatusPesanan(status)),
+                          labelStyle: TextStyle(
+                            color: _warnaStatusPesanan(status),
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              if ((order['partman_note'] ?? '')
+                  .toString()
+                  .trim()
+                  .isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text(
+                  'Catatan Partman: ${order['partman_note']}',
+                ),
+              ],
+              const SizedBox(height: 14),
+              const Text(
+                'Detail Sparepart',
+                style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 16,
+                ),
+              ),
+              const SizedBox(height: 8),
+              if (items.isEmpty)
+                const Text('Detail item belum tersedia.')
+              else
+                ...items.map((item) {
+                  final request =
+                      (item['request_name'] ?? '-').toString();
+                  final kode =
+                      (item['part_code'] ?? '').toString().trim();
+                  final namaPart =
+                      (item['part_name'] ?? '').toString().trim();
+                  final harga =
+                      (item['price'] as num?)?.toDouble() ??
+                          double.tryParse(
+                            (item['price'] ?? '0').toString(),
+                          ) ??
+                          0;
+
+                  return Card(
+                    elevation: 0,
+                    color: Colors.grey.shade50,
+                    margin:
+                        const EdgeInsets.only(bottom: 8),
+                    child: ListTile(
+                      title: Text(
+                        namaPart.isEmpty ? request : namaPart,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      subtitle: Text(
+                        'Permintaan SA: $request\n'
+                        'Kode: ${kode.isEmpty ? 'Menunggu Partman' : kode}\n'
+                        'Qty: ${item['quantity'] ?? 1}',
+                      ),
+                      trailing: Text(
+                        harga > 0
+                            ? rupiah(harga)
+                            : 'Harga\nbelum diisi',
+                        textAlign: TextAlign.right,
+                        style: TextStyle(
+                          color: harga > 0
+                              ? biruUtama
+                              : Colors.black54,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  );
+                }),
+              if ((order['customer_notified_at'] ?? '')
+                  .toString()
+                  .isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text(
+                  'Customer sudah diberi informasi: '
+                  '${_formatTanggalPesanan(order['customer_notified_at'])}',
+                  style: TextStyle(
+                    color: Colors.green.shade700,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          if (status == 'ARRIVED')
+            FilledButton.icon(
+              onPressed: () async {
+                Navigator.pop(dc);
+                await _kirimWaPesananReady(order);
+              },
+              icon: const Icon(Icons.chat_outlined),
+              label: const Text('WhatsApp Customer'),
+            ),
+          TextButton(
+            onPressed: () => Navigator.pop(dc),
+            child: const Text('Tutup'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _kartuPesananPart(Map<String, dynamic> order) {
+    final status =
+        (order['order_status'] ?? 'PROCESS').toString();
+    final items = _itemsPesanan(order);
+
+    return Card(
+      margin: const EdgeInsets.only(bottom: 10),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: () => _bukaDetailPesananPart(order),
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  const CircleAvatar(
+                    backgroundColor: biruMuda,
+                    child: Icon(
+                      Icons.inventory_2_outlined,
+                      color: biruUtama,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment:
+                          CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          (order['customer_name'] ?? '-')
+                              .toString(),
+                          style: const TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 16,
+                          ),
+                        ),
+                        Text(
+                          '${order['nomor_polisi'] ?? '-'} • '
+                          '${order['tipe_kendaraan'] ?? '-'}',
+                        ),
+                        Text(
+                          'Tanggal Pesan: '
+                          '${_formatTanggalPesanan(order['order_date'])}',
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Icon(Icons.chevron_right),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  Chip(
+                    label: Text(
+                      _labelDeposit(
+                        (order['deposit_status'] ?? '')
+                            .toString(),
+                      ),
+                    ),
+                  ),
+                  Chip(
+                    label: Text(
+                      _labelStatusPesanan(status),
+                    ),
+                    labelStyle: TextStyle(
+                      color: _warnaStatusPesanan(status),
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  Chip(
+                    label:
+                        Text('${items.length} Sparepart'),
+                  ),
+                ],
+              ),
+              if (status == 'ARRIVED') ...[
+                const SizedBox(height: 4),
+                FilledButton.icon(
+                  onPressed: () =>
+                      _kirimWaPesananReady(order),
+                  icon: const Icon(Icons.chat_outlined),
+                  label: Text(
+                    (order['customer_notified_at'] ?? '')
+                            .toString()
+                            .isEmpty
+                        ? 'WhatsApp Customer'
+                        : 'WhatsApp Customer Lagi',
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _pesananPartPage() {
+    final process = _pesananPart
+        .where(
+          (e) =>
+              (e['order_status'] ?? '').toString() ==
+              'PROCESS',
+        )
+        .length;
+    final inTransit = _pesananPart
+        .where(
+          (e) =>
+              (e['order_status'] ?? '').toString() ==
+              'IN_TRANSIT',
+        )
+        .length;
+    final arrived = _pesananPart
+        .where(
+          (e) =>
+              (e['order_status'] ?? '').toString() ==
+              'ARRIVED',
+        )
+        .length;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Card(
+          elevation: 0,
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text(
+                  'Pesanan Sparepart',
+                  style: TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                const Text(
+                  'Monitoring pesanan sparepart stok kosong yang diproses ECO Partman.',
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: _pilihSaAktif,
+                      icon: const Icon(Icons.person_outline),
+                      label: Text(
+                        '$_labelSaAktif • $_namaSaAktifPesanan',
+                      ),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: _loadingPesananPart
+                          ? null
+                          : _muatPesananPart,
+                      icon: const Icon(Icons.sync),
+                      label: const Text('Refresh'),
+                    ),
+                    FilledButton.icon(
+                      onPressed: () => _buatPesananPart(),
+                      icon: const Icon(
+                        Icons.add_shopping_cart_outlined,
+                      ),
+                      label: const Text('Buat Pesanan'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    Chip(label: Text('PROCESS $process')),
+                    Chip(
+                      label: Text(
+                        'IN TRANSIT $inTransit',
+                      ),
+                    ),
+                    Chip(label: Text('ARRIVED $arrived')),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        if (_loadingPesananPart && _pesananPart.isEmpty)
+          const Card(
+            elevation: 0,
+            child: Padding(
+              padding: EdgeInsets.all(36),
+              child: Center(
+                child: CircularProgressIndicator(),
+              ),
+            ),
+          )
+        else if (_pesananPart.isEmpty)
+          const Card(
+            elevation: 0,
+            child: Padding(
+              padding: EdgeInsets.symmetric(
+                vertical: 48,
+                horizontal: 20,
+              ),
+              child: Column(
+                children: [
+                  Icon(
+                    Icons.inventory_2_outlined,
+                    size: 54,
+                    color: Colors.grey,
+                  ),
+                  SizedBox(height: 12),
+                  Text(
+                    'Belum ada pesanan sparepart',
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  SizedBox(height: 5),
+                  Text(
+                    'Buat pesanan dari Temuan Service atau tombol Buat Pesanan.',
+                    textAlign: TextAlign.center,
+                  ),
+                ],
+              ),
+            ),
+          )
+        else
+          ..._pesananPart.map(_kartuPesananPart),
+      ],
+    );
+  }
+
+  // ============================================================
   // BUILD
   // ============================================================
 
@@ -5490,7 +6387,7 @@ Terima kasih.
                   final velocity = details.primaryVelocity ?? 0;
                   if (velocity.abs() < 250) return;
                   setState(() {
-                    if (velocity < 0 && _tabAktif < 5) {
+                    if (velocity < 0 && _tabAktif < 6) {
                       _tabAktif++;
                     } else if (velocity > 0 && _tabAktif > 0) {
                       _tabAktif--;
@@ -5520,6 +6417,7 @@ Terima kasih.
                       pengaturanSpreadsheetSection(),
                     ]),
                     _halamanScroll([_temuanServicePage()]),
+                    _halamanScroll([_pesananPartPage()]),
                   ],
                 ),
               ),
@@ -5761,6 +6659,7 @@ Terima kasih.
       (Icons.water_drop_outlined, 'Bahan'),
       (Icons.calculate_outlined, 'Rincian & Total'),
       (Icons.fact_check_outlined, 'Temuan Service'),
+      (Icons.inventory_2_outlined, 'Pesanan'),
     ];
     return Material(
       color: Colors.white,
@@ -5896,8 +6795,9 @@ Terima kasih.
           ],
         );
         final kanan = _panelTotalBaru();
-        if (c.maxWidth < 850)
+        if (c.maxWidth < 850) {
           return Column(children: [kiri, const SizedBox(height: 14), kanan]);
+        }
         return Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -6360,7 +7260,8 @@ Terima kasih.
       tipe.insert(0, current);
     }
     return DropdownButtonFormField<String>(
-      value: current.isNotEmpty ? current : null,
+      key: ValueKey(current),
+      initialValue: current.isNotEmpty ? current : null,
       decoration: const InputDecoration(
         labelText: 'Tipe Kendaraan',
         prefixIcon: Icon(Icons.car_repair),
@@ -6985,10 +7886,11 @@ Terima kasih.
               ),
             ],
           );
-          if (mobile)
+          if (mobile) {
             return Column(
               children: [keterangan, const SizedBox(height: 20), advisor],
             );
+          }
           return Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -7068,10 +7970,11 @@ Terima kasih.
                   pdfSettingField('Nomor Rekening', nomorRekeningController),
                 ],
               );
-              if (mobile)
+              if (mobile) {
                 return Column(
                   children: [kiri, const SizedBox(height: 8), kanan],
                 );
+              }
               return Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
