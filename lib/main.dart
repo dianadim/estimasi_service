@@ -3334,11 +3334,16 @@ Terima kasih.
       });
 
       FirebaseMessaging.onMessage.listen((message) async {
-        const details = NotificationDetails(
+        final type = (message.data['type'] ?? '').toString().toLowerCase();
+        final isPartOrder = type.contains('part_order') ||
+            message.data.containsKey('part_order_id');
+        final details = NotificationDetails(
           android: AndroidNotificationDetails(
-            'eco_temuan_sa',
-            'Temuan Service SA',
-            channelDescription: 'Notifikasi temuan baru dari teknisi',
+            isPartOrder ? 'eco_part_order_sa' : 'eco_temuan_sa',
+            isPartOrder ? 'Spare Part Orders' : 'Temuan Service SA',
+            channelDescription: isPartOrder
+                ? 'Spare part order updates from ECO Partman'
+                : 'Notifikasi temuan baru dari teknisi',
             importance: Importance.max,
             priority: Priority.high,
             playSound: true,
@@ -3346,11 +3351,22 @@ Terima kasih.
         );
         await _localNotifications.show(
           id: message.hashCode,
-          title: message.notification?.title ?? 'Temuan Service Baru',
-          body: message.notification?.body ?? 'Ada temuan baru dari teknisi.',
+          title: message.notification?.title ??
+              (isPartOrder ? 'Spare Part Order Update' : 'Temuan Service Baru'),
+          body: message.notification?.body ??
+              (isPartOrder
+                  ? 'There is a new update for your spare part order.'
+                  : 'Ada temuan baru dari teknisi.'),
           notificationDetails: details,
+          payload: (message.data['part_order_id'] ??
+                  message.data['finding_id'])
+              ?.toString(),
         );
-        await _sinkronTemuanCloud();
+        if (isPartOrder) {
+          await _muatPesananPart();
+        } else {
+          await _sinkronTemuanCloud();
+        }
       });
     } catch (e) {
       debugPrint('NOTIFIKASI SA ERROR: $e');
@@ -5389,7 +5405,7 @@ Terima kasih.
       debugPrint('MUAT PESANAN PART ERROR: $e');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Gagal memuat pesanan sparepart: $e')),
+          SnackBar(content: Text('Failed to load spare part orders: $e')),
         );
       }
     } finally {
@@ -5419,10 +5435,17 @@ Terima kasih.
                 : payload.oldRecord;
             if ((record['sa_id'] ?? '').toString() != _saIdAktif) return;
 
-            final statusLama =
-                (payload.oldRecord['order_status'] ?? '').toString();
+            final orderId = (record['id'] ?? '').toString();
+            String statusLama = '';
+            for (final cached in _pesananPart) {
+              if ((cached['id'] ?? '').toString() == orderId) {
+                statusLama = (cached['order_status'] ?? '').toString();
+                break;
+              }
+            }
             final statusBaru =
-                (payload.newRecord['order_status'] ?? '').toString();
+                (payload.newRecord['order_status'] ?? record['order_status'] ?? '')
+                    .toString();
 
             if (statusBaru.isNotEmpty &&
                 statusLama.isNotEmpty &&
@@ -5436,16 +5459,16 @@ Terima kasih.
                       .millisecondsSinceEpoch
                       .remainder(100000),
                   title: statusBaru == 'ARRIVED'
-                      ? 'Sparepart Sudah Tiba'
-                      : 'Status Pesanan Diperbarui',
+                      ? 'Spare Parts Arrived'
+                      : 'Order Status Updated',
                   body:
                       '$customer • $nopol • ${_labelStatusPesanan(statusBaru)}',
                   notificationDetails: const NotificationDetails(
                     android: AndroidNotificationDetails(
                       'eco_part_order_sa',
-                      'Pesanan Sparepart SA',
+                      'Spare Part Orders',
                       channelDescription:
-                          'Notifikasi perubahan status pesanan sparepart oleh Partman',
+                          'Spare part order status updates from ECO Partman',
                       importance: Importance.max,
                       priority: Priority.high,
                       playSound: true,
@@ -5468,6 +5491,196 @@ Terima kasih.
           callback: (_) => unawaited(_muatPesananPart()),
         )
         .subscribe();
+  }
+
+  Future<void> _copyChassisNumber(String value) async {
+    final chassis = value.trim();
+    if (chassis.isEmpty || chassis == '-') return;
+    await Clipboard.setData(ClipboardData(text: chassis));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Chassis number copied.')),
+    );
+  }
+
+  Future<void> _addSparePartToOrder(Map<String, dynamic> order) async {
+    if ((order['order_status'] ?? '').toString() != 'PROCESS') {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Spare parts can only be added while the order is in PROCESS.'),
+        ),
+      );
+      return;
+    }
+    final nameController = TextEditingController();
+    final qtyController = TextEditingController(text: '1');
+    final result = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (dc) => AlertDialog(
+        title: const Text('Add Spare Part'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: nameController,
+              decoration: const InputDecoration(
+                labelText: 'Requested Part Name',
+                prefixIcon: Icon(Icons.inventory_2_outlined),
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: qtyController,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              decoration: const InputDecoration(labelText: 'Quantity'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dc),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final name = nameController.text.trim();
+              final qty = double.tryParse(qtyController.text.replaceAll(',', '.'));
+              if (name.isEmpty || qty == null || qty <= 0) return;
+              Navigator.pop(dc, {'name': name, 'qty': qty});
+            },
+            child: const Text('Add'),
+          ),
+        ],
+      ),
+    );
+    nameController.dispose();
+    qtyController.dispose();
+    if (result == null) return;
+    try {
+      await Supabase.instance.client.from('eco_part_order_items').insert({
+        'order_id': order['id'],
+        'request_name': result['name'],
+        'quantity': result['qty'],
+      });
+      await Supabase.instance.client.from('eco_part_order_history').insert({
+        'order_id': order['id'],
+        'event_type': 'ITEM_ADDED_BY_SA',
+        'changed_by_role': 'sa',
+        'changed_by_name': _namaSaAktifPesanan,
+        'note': 'Added spare part: ${result['name']} (Qty ${result['qty']})',
+      });
+      await _muatPesananPart();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Spare part added and sent to ECO Partman.')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to add spare part: $e')),
+      );
+    }
+  }
+
+  Future<void> _clearPartOrderHistory() async {
+    final history = _pesananPart
+        .where((e) => (e['order_status'] ?? '').toString() == 'ARRIVED')
+        .map(Map<String, dynamic>.from)
+        .toList();
+    if (history.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('There is no completed order history to delete.')),
+      );
+      return;
+    }
+    final selected = <String>{};
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dc) => StatefulBuilder(
+        builder: (context, setD) => AlertDialog(
+          insetPadding: const EdgeInsets.all(12),
+          title: const Text('Clear Order History'),
+          content: SizedBox(
+            width: 620,
+            height: MediaQuery.sizeOf(dc).height * .58,
+            child: Column(
+              children: [
+                Row(
+                  children: [
+                    TextButton.icon(
+                      onPressed: () => setD(() {
+                        selected
+                          ..clear()
+                          ..addAll(history.map((e) => (e['id'] ?? '').toString()));
+                      }),
+                      icon: const Icon(Icons.select_all),
+                      label: const Text('Select All'),
+                    ),
+                    TextButton(
+                      onPressed: () => setD(selected.clear),
+                      child: const Text('Clear Selection'),
+                    ),
+                  ],
+                ),
+                const Divider(height: 1),
+                Expanded(
+                  child: ListView.builder(
+                    itemCount: history.length,
+                    itemBuilder: (_, i) {
+                      final order = history[i];
+                      final id = (order['id'] ?? '').toString();
+                      return CheckboxListTile(
+                        value: selected.contains(id),
+                        onChanged: (value) => setD(() {
+                          if (value == true) {
+                            selected.add(id);
+                          } else {
+                            selected.remove(id);
+                          }
+                        }),
+                        title: Text((order['customer_name'] ?? '-').toString()),
+                        subtitle: Text(
+                          '${order['nomor_polisi'] ?? '-'} • ${_formatTanggalPesanan(order['order_date'])}',
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dc, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton.icon(
+              onPressed: selected.isEmpty ? null : () => Navigator.pop(dc, true),
+              icon: const Icon(Icons.delete_outline),
+              label: Text('Delete (${selected.length})'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true || selected.isEmpty) return;
+    try {
+      for (final id in selected) {
+        if (id.isNotEmpty) {
+          await Supabase.instance.client.from('eco_part_orders').delete().eq('id', id);
+        }
+      }
+      await _muatPesananPart();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('${selected.length} order history item(s) deleted.')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to delete order history: $e')),
+      );
+    }
   }
 
   Future<void> _buatPesananPart({
@@ -5494,7 +5707,7 @@ Terima kasih.
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
-            'Lengkapi Nama Customer, Nomor Polisi, Tipe Kendaraan, dan Nomor Rangka terlebih dahulu.',
+            'Complete Customer Name, License Plate, Vehicle Type, and Chassis Number first.',
           ),
         ),
       );
@@ -5510,7 +5723,7 @@ Terima kasih.
         setState(() => _tabAktif = 6);
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Temuan ini sudah memiliki pesanan sparepart.'),
+            content: Text('This finding already has a spare part order.'),
           ),
         );
       }
@@ -5555,7 +5768,7 @@ Terima kasih.
           return AlertDialog(
             insetPadding: const EdgeInsets.all(12),
             title: const Text(
-              'Buat Pesanan Sparepart',
+              'Create Spare Part Order',
               style: TextStyle(fontWeight: FontWeight.bold),
             ),
             content: SizedBox(
@@ -5581,7 +5794,7 @@ Terima kasih.
                         ),
                         const SizedBox(height: 4),
                         Text('$nopol • $tipe'),
-                        Text('Nomor Rangka: $rangka'),
+                        Text('Chassis Number: $rangka'),
                         Text('SA: $_namaSaAktifPesanan'),
                       ],
                     ),
@@ -5594,7 +5807,7 @@ Terima kasih.
                           icon:
                               const Icon(Icons.calendar_month_outlined),
                           label: Text(
-                            'Tanggal: ${_formatTanggalPesanan(tanggalPesan.toIso8601String())}',
+                            'Date: ${_formatTanggalPesanan(tanggalPesan.toIso8601String())}',
                           ),
                           onPressed: () async {
                             final picked = await showDatePicker(
@@ -5639,7 +5852,7 @@ Terima kasih.
                   ),
                   const SizedBox(height: 14),
                   const Text(
-                    'Sparepart yang diminta',
+                    'Requested Spare Parts',
                     style: TextStyle(
                       fontWeight: FontWeight.bold,
                       fontSize: 16,
@@ -5647,7 +5860,7 @@ Terima kasih.
                   ),
                   const SizedBox(height: 6),
                   const Text(
-                    'SA cukup mengisi nama/jenis part dan quantity. Kode serta harga akan dilengkapi Partman.',
+                    'SA only enters the requested part name/type and quantity. Partman will complete the final code and price.',
                     style: TextStyle(color: Colors.black54),
                   ),
                   const SizedBox(height: 10),
@@ -5668,7 +5881,7 @@ Terima kasih.
                                 controller: namaPartControllers[i],
                                 decoration: InputDecoration(
                                   labelText:
-                                      'Nama / Permintaan Part ${i + 1}',
+                                      'Requested Part ${i + 1}',
                                   prefixIcon: const Icon(
                                     Icons.inventory_2_outlined,
                                   ),
@@ -5691,7 +5904,7 @@ Terima kasih.
                             if (namaPartControllers.length > 1) ...[
                               const SizedBox(width: 4),
                               IconButton(
-                                tooltip: 'Hapus item',
+                                tooltip: 'Delete item',
                                 onPressed: () => setD(() {
                                   namaPartControllers
                                       .removeAt(i)
@@ -5716,7 +5929,7 @@ Terima kasih.
                     child: TextButton.icon(
                       onPressed: () => setD(() => tambahBaris()),
                       icon: const Icon(Icons.add),
-                      label: const Text('Tambah Sparepart'),
+                      label: const Text('Add Spare Part'),
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -5725,7 +5938,7 @@ Terima kasih.
                     minLines: 2,
                     maxLines: 4,
                     decoration: const InputDecoration(
-                      labelText: 'Catatan SA (opsional)',
+                      labelText: 'SA Note (opsional)',
                       prefixIcon: Icon(Icons.notes_outlined),
                     ),
                   ),
@@ -5823,7 +6036,7 @@ Terima kasih.
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
-            'Pesanan berhasil dikirim ke ECO Partman.',
+            'Order sent to ECO Partman successfully.',
           ),
         ),
       );
@@ -5831,7 +6044,7 @@ Terima kasih.
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Gagal membuat pesanan sparepart: $e'),
+          content: Text('Failed to create spare part order: $e'),
         ),
       );
     }
@@ -5851,7 +6064,7 @@ Terima kasih.
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content:
-              Text('Nomor WhatsApp customer belum tersedia.'),
+              Text('Customer WhatsApp number is not available.'),
         ),
       );
       return;
@@ -5863,7 +6076,7 @@ Terima kasih.
           (item['part_name'] ?? '').toString().trim();
       final nama = namaFinal.isNotEmpty
           ? namaFinal
-          : (item['request_name'] ?? 'Sparepart')
+          : (item['request_name'] ?? 'Spare Parts')
               .toString()
               .trim();
       final qty = (item['quantity'] ?? 1).toString();
@@ -5907,7 +6120,7 @@ Terima kasih.
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('WhatsApp tidak dapat dibuka.'),
+            content: Text('WhatsApp could not be opened.'),
           ),
         );
       }
@@ -5918,19 +6131,19 @@ Terima kasih.
     final sudahDikirim = await showDialog<bool>(
       context: context,
       builder: (dc) => AlertDialog(
-        title: const Text('Konfirmasi Pemberitahuan'),
+        title: const Text('Notification Confirmation'),
         content: const Text(
-          'Apakah pesan WhatsApp kepada customer sudah dikirim?\n\n'
-          'Pilih Ya untuk mencatat customer sudah diberi informasi bahwa sparepart telah tiba.',
+          'Has the WhatsApp message been sent to the customer?\n\n'
+          'Choose Yes to record that the customer has been informed that the spare part has arrived.',
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dc, false),
-            child: const Text('Belum'),
+            child: const Text('Not Yet'),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(dc, true),
-            child: const Text('Ya, Sudah'),
+            child: const Text('Yes, Sent'),
           ),
         ],
       ),
@@ -5951,181 +6164,207 @@ Terima kasih.
     }
   }
 
-  void _bukaDetailPesananPart(
-    Map<String, dynamic> order,
-  ) {
-    final items = _itemsPesanan(order);
-    final status =
-        (order['order_status'] ?? 'PROCESS').toString();
+  Future<void> _bukaDetailPesananPart(
+    Map<String, dynamic> initialOrder,
+  ) async {
+    final orderId = (initialOrder['id'] ?? '').toString();
+    if (orderId.isEmpty) return;
+    final orderStream = Supabase.instance.client
+        .from('eco_part_orders')
+        .stream(primaryKey: ['id'])
+        .eq('id', orderId);
+    final itemStream = Supabase.instance.client
+        .from('eco_part_order_items')
+        .stream(primaryKey: ['id'])
+        .eq('order_id', orderId)
+        .order('created_at', ascending: true);
 
-    showDialog<void>(
+    await showDialog<void>(
       context: context,
-      builder: (dc) => AlertDialog(
-        insetPadding: const EdgeInsets.all(12),
-        title: const Text(
-          'Detail Pesanan Sparepart',
-          style: TextStyle(fontWeight: FontWeight.bold),
-        ),
-        content: SizedBox(
-          width: 680,
-          height: MediaQuery.sizeOf(dc).height * 0.70,
-          child: ListView(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: biruMuda,
-                  borderRadius: BorderRadius.circular(12),
+      builder: (dc) => StreamBuilder<List<Map<String, dynamic>>>(
+        stream: orderStream,
+        builder: (context, orderSnapshot) {
+          var liveOrder = initialOrder;
+          if (orderSnapshot.hasData && orderSnapshot.data!.isNotEmpty) {
+            liveOrder = Map<String, dynamic>.from(orderSnapshot.data!.first);
+          }
+          final status = (liveOrder['order_status'] ?? 'PROCESS').toString();
+          return StreamBuilder<List<Map<String, dynamic>>>(
+            stream: itemStream,
+            builder: (context, itemSnapshot) {
+              final items = itemSnapshot.hasData
+                  ? itemSnapshot.data!.map(Map<String, dynamic>.from).toList()
+                  : _itemsPesanan(initialOrder);
+              return AlertDialog(
+                insetPadding: const EdgeInsets.all(12),
+                title: const Text(
+                  'Spare Part Order Details',
+                  style: TextStyle(fontWeight: FontWeight.bold),
                 ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      (order['customer_name'] ?? '-').toString(),
-                      style: const TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 18,
+                content: SizedBox(
+                  width: 680,
+                  height: MediaQuery.sizeOf(dc).height * 0.70,
+                  child: ListView(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: biruMuda,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              (liveOrder['customer_name'] ?? '-').toString(),
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 18,
+                              ),
+                            ),
+                            Text('License Plate: ${liveOrder['nomor_polisi'] ?? '-'}'),
+                            Text('Vehicle Type: ${liveOrder['tipe_kendaraan'] ?? '-'}'),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    'Chassis Number: ${liveOrder['nomor_rangka'] ?? '-'}',
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: 'Copy Chassis Number',
+                                  onPressed: () => _copyChassisNumber(
+                                    (liveOrder['nomor_rangka'] ?? '').toString(),
+                                  ),
+                                  icon: const Icon(Icons.copy_outlined, size: 19),
+                                ),
+                              ],
+                            ),
+                            Text(
+                              'Order Date: ${_formatTanggalPesanan(liveOrder['order_date'])}',
+                            ),
+                            Text('Service Advisor: ${liveOrder['nama_sa'] ?? '-'}'),
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [
+                                Chip(
+                                  label: Text(
+                                    _labelDeposit(
+                                      (liveOrder['deposit_status'] ?? '').toString(),
+                                    ),
+                                  ),
+                                ),
+                                Chip(
+                                  label: Text(_labelStatusPesanan(status)),
+                                  labelStyle: TextStyle(
+                                    color: _warnaStatusPesanan(status),
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                    Text(
-                      'Nomor Polisi: ${order['nomor_polisi'] ?? '-'}',
-                    ),
-                    Text(
-                      'Tipe Kendaraan: ${order['tipe_kendaraan'] ?? '-'}',
-                    ),
-                    Text(
-                      'Nomor Rangka: ${order['nomor_rangka'] ?? '-'}',
-                    ),
-                    Text(
-                      'Tanggal Pesan: ${_formatTanggalPesanan(order['order_date'])}',
-                    ),
-                    Text('SA: ${order['nama_sa'] ?? '-'}'),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        Chip(
-                          label: Text(
-                            _labelDeposit(
-                              (order['deposit_status'] ?? '')
-                                  .toString(),
+                      if ((liveOrder['partman_note'] ?? '').toString().trim().isNotEmpty) ...[
+                        const SizedBox(height: 12),
+                        Text('Partman Note: ${liveOrder['partman_note']}'),
+                      ],
+                      const SizedBox(height: 14),
+                      Row(
+                        children: [
+                          const Expanded(
+                            child: Text(
+                              'Spare Part Details',
+                              style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 16,
+                              ),
                             ),
                           ),
-                        ),
-                        Chip(
-                          label:
-                              Text(_labelStatusPesanan(status)),
-                          labelStyle: TextStyle(
-                            color: _warnaStatusPesanan(status),
-                            fontWeight: FontWeight.bold,
+                          if (status == 'PROCESS')
+                            TextButton.icon(
+                              onPressed: () async {
+                                await _addSparePartToOrder(liveOrder);
+                              },
+                              icon: const Icon(Icons.add),
+                              label: const Text('Add Spare Part'),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      if (items.isEmpty)
+                        const Text('No spare part items are available yet.')
+                      else
+                        ...items.map((item) {
+                          final request = (item['request_name'] ?? '-').toString();
+                          final code = (item['part_code'] ?? '').toString().trim();
+                          final partName = (item['part_name'] ?? '').toString().trim();
+                          final price = (item['price'] as num?)?.toDouble() ??
+                              double.tryParse((item['price'] ?? '0').toString()) ??
+                              0;
+                          return Card(
+                            elevation: 0,
+                            color: Colors.grey.shade50,
+                            margin: const EdgeInsets.only(bottom: 8),
+                            child: ListTile(
+                              title: Text(
+                                partName.isEmpty ? request : partName,
+                                style: const TextStyle(fontWeight: FontWeight.bold),
+                              ),
+                              subtitle: Text(
+                                'SA Request: $request\n'
+                                'Part Code: ${code.isEmpty ? 'Waiting for Partman' : code}\n'
+                                'Quantity: ${item['quantity'] ?? 1}',
+                              ),
+                              trailing: Text(
+                                price > 0 ? rupiah(price) : 'Price\nnot entered',
+                                textAlign: TextAlign.right,
+                                style: TextStyle(
+                                  color: price > 0 ? biruUtama : Colors.black54,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          );
+                        }),
+                      if ((liveOrder['customer_notified_at'] ?? '').toString().isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          'Customer notified: ${_formatTanggalPesanan(liveOrder['customer_notified_at'])}',
+                          style: TextStyle(
+                            color: Colors.green.shade700,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
                       ],
-                    ),
-                  ],
-                ),
-              ),
-              if ((order['partman_note'] ?? '')
-                  .toString()
-                  .trim()
-                  .isNotEmpty) ...[
-                const SizedBox(height: 12),
-                Text(
-                  'Catatan Partman: ${order['partman_note']}',
-                ),
-              ],
-              const SizedBox(height: 14),
-              const Text(
-                'Detail Sparepart',
-                style: TextStyle(
-                  fontWeight: FontWeight.bold,
-                  fontSize: 16,
-                ),
-              ),
-              const SizedBox(height: 8),
-              if (items.isEmpty)
-                const Text('Detail item belum tersedia.')
-              else
-                ...items.map((item) {
-                  final request =
-                      (item['request_name'] ?? '-').toString();
-                  final kode =
-                      (item['part_code'] ?? '').toString().trim();
-                  final namaPart =
-                      (item['part_name'] ?? '').toString().trim();
-                  final harga =
-                      (item['price'] as num?)?.toDouble() ??
-                          double.tryParse(
-                            (item['price'] ?? '0').toString(),
-                          ) ??
-                          0;
-
-                  return Card(
-                    elevation: 0,
-                    color: Colors.grey.shade50,
-                    margin:
-                        const EdgeInsets.only(bottom: 8),
-                    child: ListTile(
-                      title: Text(
-                        namaPart.isEmpty ? request : namaPart,
-                        style: const TextStyle(
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      subtitle: Text(
-                        'Permintaan SA: $request\n'
-                        'Kode: ${kode.isEmpty ? 'Menunggu Partman' : kode}\n'
-                        'Qty: ${item['quantity'] ?? 1}',
-                      ),
-                      trailing: Text(
-                        harga > 0
-                            ? rupiah(harga)
-                            : 'Harga\nbelum diisi',
-                        textAlign: TextAlign.right,
-                        style: TextStyle(
-                          color: harga > 0
-                              ? biruUtama
-                              : Colors.black54,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                  );
-                }),
-              if ((order['customer_notified_at'] ?? '')
-                  .toString()
-                  .isNotEmpty) ...[
-                const SizedBox(height: 8),
-                Text(
-                  'Customer sudah diberi informasi: '
-                  '${_formatTanggalPesanan(order['customer_notified_at'])}',
-                  style: TextStyle(
-                    color: Colors.green.shade700,
-                    fontWeight: FontWeight.w600,
+                    ],
                   ),
                 ),
-              ],
-            ],
-          ),
-        ),
-        actions: [
-          if (status == 'ARRIVED')
-            FilledButton.icon(
-              onPressed: () async {
-                Navigator.pop(dc);
-                await _kirimWaPesananReady(order);
-              },
-              icon: const Icon(Icons.chat_outlined),
-              label: const Text('WhatsApp Customer'),
-            ),
-          TextButton(
-            onPressed: () => Navigator.pop(dc),
-            child: const Text('Tutup'),
-          ),
-        ],
+                actions: [
+                  if (status == 'ARRIVED')
+                    FilledButton.icon(
+                      onPressed: () async {
+                        Navigator.pop(dc);
+                        await _kirimWaPesananReady(liveOrder);
+                      },
+                      icon: const Icon(Icons.chat_outlined),
+                      label: const Text('WhatsApp Customer'),
+                    ),
+                  TextButton(
+                    onPressed: () => Navigator.pop(dc),
+                    child: const Text('Close'),
+                  ),
+                ],
+              );
+            },
+          );
+        },
       ),
     );
+    await _muatPesananPart();
   }
 
   Widget _kartuPesananPart(Map<String, dynamic> order) {
@@ -6171,7 +6410,7 @@ Terima kasih.
                           '${order['tipe_kendaraan'] ?? '-'}',
                         ),
                         Text(
-                          'Tanggal Pesan: '
+                          'Order Date: '
                           '${_formatTanggalPesanan(order['order_date'])}',
                         ),
                       ],
@@ -6204,7 +6443,7 @@ Terima kasih.
                   ),
                   Chip(
                     label:
-                        Text('${items.length} Sparepart'),
+                        Text('${items.length} Spare Parts'),
                   ),
                 ],
               ),
@@ -6219,7 +6458,7 @@ Terima kasih.
                             .toString()
                             .isEmpty
                         ? 'WhatsApp Customer'
-                        : 'WhatsApp Customer Lagi',
+                        : 'WhatsApp Customer Again',
                   ),
                 ),
               ],
@@ -6264,7 +6503,7 @@ Terima kasih.
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 const Text(
-                  'Pesanan Sparepart',
+                  'Spare Part Orders',
                   style: TextStyle(
                     fontSize: 20,
                     fontWeight: FontWeight.bold,
@@ -6272,7 +6511,7 @@ Terima kasih.
                 ),
                 const SizedBox(height: 4),
                 const Text(
-                  'Monitoring pesanan sparepart stok kosong yang diproses ECO Partman.',
+                  'Monitor out-of-stock spare part orders processed by ECO Partman.',
                 ),
                 const SizedBox(height: 12),
                 Wrap(
@@ -6298,7 +6537,12 @@ Terima kasih.
                       icon: const Icon(
                         Icons.add_shopping_cart_outlined,
                       ),
-                      label: const Text('Buat Pesanan'),
+                      label: const Text('Create Order'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: _clearPartOrderHistory,
+                      icon: const Icon(Icons.delete_sweep_outlined),
+                      label: const Text('Clear History'),
                     ),
                   ],
                 ),
@@ -6348,14 +6592,14 @@ Terima kasih.
                   ),
                   SizedBox(height: 12),
                   Text(
-                    'Belum ada pesanan sparepart',
+                    'No spare part orders yet',
                     style: TextStyle(
                       fontWeight: FontWeight.bold,
                     ),
                   ),
                   SizedBox(height: 5),
                   Text(
-                    'Buat pesanan dari Temuan Service atau tombol Buat Pesanan.',
+                    'Create an order from Service Findings or use the Create Order button.',
                     textAlign: TextAlign.center,
                   ),
                 ],
@@ -6659,7 +6903,7 @@ Terima kasih.
       (Icons.water_drop_outlined, 'Bahan'),
       (Icons.calculate_outlined, 'Rincian & Total'),
       (Icons.fact_check_outlined, 'Temuan Service'),
-      (Icons.inventory_2_outlined, 'Pesanan'),
+      (Icons.inventory_2_outlined, 'Orders'),
     ];
     return Material(
       color: Colors.white,
