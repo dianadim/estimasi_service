@@ -5,6 +5,7 @@ import 'package:file_picker/file_picker.dart';
 
 import 'package:excel/excel.dart' hide Border;
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform, TargetPlatform;
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -544,1246 +545,1246 @@ Terima kasih.
                             child: Text('Ketik kata kunci untuk mencari'),
                           )
                         : ListView.separated(
-                            itemCount: hasil.length,
-                            separatorBuilder: (_, __) =>
-                                const Divider(height: 1),
-                            itemBuilder: (_, i) {
-                              final item = hasil[i];
-                              return ListTile(
-                                title: Text(
-                                  item.nama,
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.bold,
+                                    itemCount: hasil.length,
+                                    separatorBuilder: (_, __) =>
+                                        const Divider(height: 1),
+                                    itemBuilder: (_, i) {
+                                      final item = hasil[i];
+                                      return ListTile(
+                                        title: Text(
+                                          item.nama,
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                        subtitle: Text(
+                                          kategori == KategoriEstimasi.sparePart &&
+                                                  item.tipeKendaraan.isNotEmpty
+                                              ? 'Kode: ${item.kode}\nTipe Kendaraan: ${item.tipeKendaraan}'
+                                              : 'Kode: ${item.kode}',
+                                        ),
+                                        trailing: Text(rupiah(item.harga.toDouble())),
+                                        onTap: () {
+                                          tambahDatabaseItem(item, kategori);
+                                          Navigator.pop(dialogContext);
+                                        },
+                                      );
+                                    },
                                   ),
-                                ),
-                                subtitle: Text(
-                                  kategori == KategoriEstimasi.sparePart &&
-                                          item.tipeKendaraan.isNotEmpty
-                                      ? 'Kode: ${item.kode}\nTipe Kendaraan: ${item.tipeKendaraan}'
-                                      : 'Kode: ${item.kode}',
-                                ),
-                                trailing: Text(rupiah(item.harga.toDouble())),
-                                onTap: () {
-                                  tambahDatabaseItem(item, kategori);
-                                  Navigator.pop(dialogContext);
-                                },
-                              );
-                            },
                           ),
+                        ],
+                      ),
+                    ),
                   ),
-                ],
-              ),
-            ),
-          ),
-        );
-      },
-    );
-  }
-
-  Future<List<Map<String, dynamic>>> _ambilSemuaBaris(
-    String tabel,
-    String kolom,
-  ) async {
-    const ukuranHalaman = 1000;
-    final hasil = <Map<String, dynamic>>[];
-    var mulai = 0;
-    while (true) {
-      final response = await Supabase.instance.client
-          .from(tabel)
-          .select(kolom)
-          .range(mulai, mulai + ukuranHalaman - 1);
-      final page = (response as List)
-          .whereType<Map>()
-          .map((e) => Map<String, dynamic>.from(e))
-          .toList();
-      hasil.addAll(page);
-      if (page.length < ukuranHalaman) break;
-      mulai += ukuranHalaman;
-    }
-    return hasil;
-  }
-
-  Future<void> _simpanCacheMasterSaatIni() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-      _kCloudSparePart,
-      jsonEncode(
-        spareParts
-            .map(
-              (e) => {
-                'kode_part': e.kode,
-                'nama_part': e.nama,
-                'tipe_kendaraan': e.tipeKendaraan,
-                'harga': e.harga,
+                );
               },
-            )
-            .toList(),
-      ),
-    );
-    await prefs.setString(
-      _kCloudBahan,
-      jsonEncode(
-        bahan
-            .map((e) => {'kode': e.kode, 'nama': e.nama, 'harga': e.harga})
-            .toList(),
-      ),
-    );
-  }
-
-  Future<String> _versiMasterServer(String tabel) async {
-    final response = await Supabase.instance.client
-        .from(tabel)
-        .select('updated_at')
-        .order('updated_at', ascending: false)
-        .limit(1);
-    final rows = (response as List);
-    if (rows.isEmpty) return '';
-    final row = Map<String, dynamic>.from(rows.first as Map);
-    return (row['updated_at'] ?? '').toString();
-  }
-
-  Future<bool> _masterCloudBerubah() async {
-    final prefs = await SharedPreferences.getInstance();
-
-    // Dua query kecil saja: masing-masing mengambil 1 baris updated_at terbaru.
-    final versions = await Future.wait([
-      _versiMasterServer('eco_master_sparepart'),
-      _versiMasterServer('eco_master_bahan'),
-    ]);
-
-    final serverSp = versions[0];
-    final serverBh = versions[1];
-    final localSp = prefs.getString(_kCloudSparePartVersion) ?? '';
-    final localBh = prefs.getString(_kCloudBahanVersion) ?? '';
-
-    // Jika cache belum pernah punya versi, lakukan sinkron penuh sekali.
-    return serverSp != localSp || serverBh != localBh;
-  }
-
-  Future<void> _sinkronMasterCloud({
-    bool paksa = false,
-    bool tampilkanPesan = false,
-  }) async {
-    if (_sinkronMasterBerjalan || !_masterLokalSiap) return;
-    _sinkronMasterBerjalan = true;
-
-    if (mounted && tampilkanPesan) {
-      setState(() => statusExcel = 'Mengunduh master dari cloud...');
-    }
-
-    try {
-      await _refreshJumlahMasterLokal();
-      final kosong = _jumlahSparePartLokal == 0 || _jumlahBahanLokal == 0;
-      final berubah = paksa || kosong || await _masterCloudBerubah();
-
-      if (!berubah) {
-        debugPrint('MASTER CLOUD: tidak berubah; SQLite lokal dipakai.');
-        return;
-      }
-
-      final hasil = await Future.wait([
-        _ambilSemuaBaris(
-          'eco_master_sparepart',
-          'kode_part,nama_part,tipe_kendaraan,harga',
-        ),
-        _ambilSemuaBaris('eco_master_bahan', 'kode,nama,harga'),
-      ]);
-
-      final spRaw = hasil[0];
-      final bhRaw = hasil[1];
-
-      // Jangan pernah menghapus master lama bila download gagal/tidak lengkap.
-      if (spRaw.isEmpty || bhRaw.isEmpty) {
-        throw Exception(
-          'Master cloud belum berhasil diunduh. '
-          'Spare Part: ${spRaw.length}, Bahan: ${bhRaw.length}',
-        );
-      }
-
-      if (mounted && tampilkanPesan) {
-        setState(() {
-          statusExcel =
-              'Menyimpan ${spRaw.length} Spare Part • ${bhRaw.length} Bahan...';
-        });
-      }
-
-      final db = _masterDb!;
-
-      // Tulis ke tabel staging lebih dulu. Master aktif tidak disentuh
-      // sampai seluruh data baru berhasil disimpan.
-      await db.transaction((txn) async {
-        await txn.execute('DROP TABLE IF EXISTS sparepart_sync');
-        await txn.execute('DROP TABLE IF EXISTS bahan_sync');
-
-        await txn.execute(
-          "CREATE TABLE sparepart_sync ("
-          "kode_part TEXT PRIMARY KEY, "
-          "nama_part TEXT NOT NULL, "
-          "tipe_kendaraan TEXT NOT NULL DEFAULT '', "
-          "harga INTEGER NOT NULL DEFAULT 0"
-          ")",
-        );
-        await txn.execute(
-          "CREATE TABLE bahan_sync ("
-          "kode TEXT PRIMARY KEY, "
-          "nama TEXT NOT NULL, "
-          "harga INTEGER NOT NULL DEFAULT 0"
-          ")",
-        );
-
-        var batch = txn.batch();
-        var n = 0;
-
-        for (final e in spRaw) {
-          final kode = (e['kode_part'] ?? '').toString().trim();
-          final nama = (e['nama_part'] ?? '').toString().trim();
-          if (kode.isEmpty && nama.isEmpty) continue;
-
-          batch.insert('sparepart_sync', {
-            'kode_part': kode,
-            'nama_part': nama,
-            'tipe_kendaraan': (e['tipe_kendaraan'] ?? '').toString().trim(),
-            'harga': (e['harga'] as num?)?.toInt() ?? 0,
-          }, conflictAlgorithm: ConflictAlgorithm.replace);
-
-          n++;
-          if (n % 500 == 0) {
-            await batch.commit(noResult: true);
-            batch = txn.batch();
+            );
           }
-        }
-        await batch.commit(noResult: true);
 
-        batch = txn.batch();
-        for (final e in bhRaw) {
-          final kode = (e['kode'] ?? '').toString().trim();
-          final nama = (e['nama'] ?? '').toString().trim();
-          if (kode.isEmpty && nama.isEmpty) continue;
-
-          batch.insert('bahan_sync', {
-            'kode': kode,
-            'nama': nama,
-            'harga': (e['harga'] as num?)?.toInt() ?? 0,
-          }, conflictAlgorithm: ConflictAlgorithm.replace);
-        }
-        await batch.commit(noResult: true);
-
-        final spCount =
-            Sqflite.firstIntValue(
-              await txn.rawQuery('SELECT COUNT(*) FROM sparepart_sync'),
-            ) ??
-            0;
-        final bhCount =
-            Sqflite.firstIntValue(
-              await txn.rawQuery('SELECT COUNT(*) FROM bahan_sync'),
-            ) ??
-            0;
-
-        if (spCount == 0 || bhCount == 0) {
-          throw Exception(
-            'Data staging kosong. Spare Part: $spCount, Bahan: $bhCount',
-          );
-        }
-
-        // Baru setelah staging valid, ganti master lokal secara atomik.
-        await txn.delete('sparepart');
-        await txn.delete('bahan');
-
-        await txn.execute(
-          'INSERT OR REPLACE INTO sparepart '
-          '(kode_part,nama_part,tipe_kendaraan,harga) '
-          'SELECT kode_part,nama_part,tipe_kendaraan,harga '
-          'FROM sparepart_sync',
-        );
-        await txn.execute(
-          'INSERT OR REPLACE INTO bahan (kode,nama,harga) '
-          'SELECT kode,nama,harga FROM bahan_sync',
-        );
-
-        await txn.execute('DROP TABLE sparepart_sync');
-        await txn.execute('DROP TABLE bahan_sync');
-      });
-
-      final versions = await Future.wait([
-        _versiMasterServer('eco_master_sparepart'),
-        _versiMasterServer('eco_master_bahan'),
-      ]);
-
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_kCloudSparePartVersion, versions[0]);
-      await prefs.setString(_kCloudBahanVersion, versions[1]);
-
-      // Bersihkan cache JSON besar dari versi lama.
-      await prefs.remove(_kCloudSparePart);
-      await prefs.remove(_kCloudBahan);
-
-      await _refreshJumlahMasterLokal();
-
-      if (!mounted) return;
-      setState(() {
-        statusExcel =
-            'Master lokal • $_jumlahSparePartLokal Spare Part • $_jumlahBahanLokal Bahan';
-      });
-
-      if (tampilkanPesan) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Sinkronisasi selesai: $_jumlahSparePartLokal Spare Part '
-              'dan $_jumlahBahanLokal Bahan.',
-            ),
-          ),
-        );
-      }
-    } catch (e) {
-      debugPrint('SINKRON MASTER CLOUD ERROR: $e');
-
-      await _refreshJumlahMasterLokal();
-
-      if (mounted) {
-        setState(() {
-          statusExcel = _jumlahSparePartLokal > 0
-              ? 'Master lokal • $_jumlahSparePartLokal Spare Part • '
-                    '$_jumlahBahanLokal Bahan • cloud gagal diperbarui'
-              : 'Sinkronisasi master gagal • tekan Sinkron Master';
-        });
-
-        if (tampilkanPesan) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('Sinkronisasi master gagal: $e'),
-              duration: const Duration(seconds: 6),
-            ),
-          );
-        }
-      }
-    } finally {
-      _sinkronMasterBerjalan = false;
-    }
-  }
-
-  Future<void> sinkronMasterManual() async {
-    await _sinkronMasterCloud(paksa: true, tampilkanPesan: true);
-  }
-
-  Future<void> _simpanItemMasterCloud(
-    int tab,
-    DatabaseItem? lama,
-    DatabaseItem baru,
-  ) async {
-    final client = Supabase.instance.client;
-    if (tab == 1) {
-      if (lama == null) {
-        await client.from('eco_master_sparepart').insert({
-          'kode_part': baru.kode,
-          'nama_part': baru.nama,
-          'tipe_kendaraan': baru.tipeKendaraan,
-          'harga': baru.harga,
-        });
-      } else {
-        var q = client
-            .from('eco_master_sparepart')
-            .update({
-              'kode_part': baru.kode,
-              'nama_part': baru.nama,
-              'tipe_kendaraan': baru.tipeKendaraan,
-              'harga': baru.harga,
-            })
-            .eq('kode_part', lama.kode);
-        if (lama.tipeKendaraan.isNotEmpty) {
-          q = q.eq('tipe_kendaraan', lama.tipeKendaraan);
-        }
-        await q;
-      }
-    } else if (tab == 2) {
-      if (lama == null) {
-        await client.from('eco_master_bahan').insert({
-          'kode': baru.kode,
-          'nama': baru.nama,
-          'harga': baru.harga,
-        });
-      } else {
-        await client
-            .from('eco_master_bahan')
-            .update({'kode': baru.kode, 'nama': baru.nama, 'harga': baru.harga})
-            .eq('kode', lama.kode);
-      }
-    }
-  }
-
-  Future<void> _hapusItemMasterCloud(int tab, DatabaseItem item) async {
-    final client = Supabase.instance.client;
-    if (tab == 1) {
-      var q = client
-          .from('eco_master_sparepart')
-          .delete()
-          .eq('kode_part', item.kode);
-      if (item.tipeKendaraan.isNotEmpty) {
-        q = q.eq('tipe_kendaraan', item.tipeKendaraan);
-      }
-      await q;
-    } else if (tab == 2) {
-      await client.from('eco_master_bahan').delete().eq('kode', item.kode);
-    }
-  }
-
-  @override
-  void dispose() {
-    namaCustomerController.dispose();
-    noPolisiController.dispose();
-    noTeleponController.dispose();
-    kilometerController.dispose();
-    tipeKendaraanController.dispose();
-    noRangkaController.dispose();
-    templateWaTemuanController.dispose();
-    namaServiceAdvisorController.dispose();
-    noWaServiceAdvisorController.dispose();
-    namaRekeningController.dispose();
-    namaBankController.dispose();
-    nomorRekeningController.dispose();
-    unawaited(_masterDb?.close());
-    operationalNumberController.dispose();
-    namaSa1Controller.dispose();
-    linkSa1Controller.dispose();
-    namaSa2Controller.dispose();
-    linkSa2Controller.dispose();
-    namaSa3Controller.dispose();
-    linkSa3Controller.dispose();
-    if (_ecoFindingsChannel != null) {
-      unawaited(Supabase.instance.client.removeChannel(_ecoFindingsChannel!));
-    }
-    if (_ecoPartOrdersChannel != null) {
-      unawaited(Supabase.instance.client.removeChannel(_ecoPartOrdersChannel!));
-    }
-    if (_ecoPartOrderItemsChannel != null) {
-      unawaited(Supabase.instance.client.removeChannel(_ecoPartOrderItemsChannel!));
-    }
-    super.dispose();
-  }
-
-  static const String _kSa1Nama = 'spreadsheet_sa1_nama_v1';
-  static const String _kSa1Link = 'spreadsheet_sa1_link_v1';
-  static const String _kSa2Nama = 'spreadsheet_sa2_nama_v1';
-  static const String _kSa2Link = 'spreadsheet_sa2_link_v1';
-  static const String _kSa3Nama = 'spreadsheet_sa3_nama_v1';
-  static const String _kSa3Link = 'spreadsheet_sa3_link_v1';
-
-  Future<void> loadPengaturanSpreadsheet() async {
-    final prefs = await SharedPreferences.getInstance();
-    namaSa1Controller.text = prefs.getString(_kSa1Nama) ?? 'DIAN';
-    linkSa1Controller.text = prefs.getString(_kSa1Link) ?? '';
-    namaSa2Controller.text = prefs.getString(_kSa2Nama) ?? 'DENDI';
-    linkSa2Controller.text = prefs.getString(_kSa2Link) ?? '';
-    namaSa3Controller.text = prefs.getString(_kSa3Nama) ?? 'ASEP';
-    linkSa3Controller.text = prefs.getString(_kSa3Link) ?? '';
-    if (mounted) setState(() {});
-  }
-
-  Future<void> simpanPengaturanSpreadsheet() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_kSa1Nama, namaSa1Controller.text.trim());
-    await prefs.setString(_kSa1Link, linkSa1Controller.text.trim());
-    await prefs.setString(_kSa2Nama, namaSa2Controller.text.trim());
-    await prefs.setString(_kSa2Link, linkSa2Controller.text.trim());
-    await prefs.setString(_kSa3Nama, namaSa3Controller.text.trim());
-    await prefs.setString(_kSa3Link, linkSa3Controller.text.trim());
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Pengaturan Spreadsheet tersimpan')),
-    );
-  }
-
-  TextEditingController get _namaSaSpreadsheetAktif {
-    switch (saSpreadsheetTerpilih) {
-      case 2:
-        return namaSa2Controller;
-      case 3:
-        return namaSa3Controller;
-      default:
-        return namaSa1Controller;
-    }
-  }
-
-  TextEditingController get _linkSaSpreadsheetAktif {
-    switch (saSpreadsheetTerpilih) {
-      case 2:
-        return linkSa2Controller;
-      case 3:
-        return linkSa3Controller;
-      default:
-        return linkSa1Controller;
-    }
-  }
-
-  Future<void> ambilCustomerSpreadsheet() async {
-    final endpointDasar = _linkSaSpreadsheetAktif.text.trim();
-
-    if (endpointDasar.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Link Spreadsheet SA belum diisi di pengaturan'),
-        ),
-      );
-      return;
-    }
-
-    setState(() => sedangAmbilCustomer = true);
-
-    try {
-      final uriDasar = Uri.parse(endpointDasar);
-      final uri = uriDasar.replace(
-        queryParameters: {...uriDasar.queryParameters, 'action': 'customer'},
-      );
-
-      final response = await http.get(uri);
-
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        throw Exception('HTTP ${response.statusCode}');
-      }
-
-      final body = jsonDecode(response.body);
-      if (body is! Map) {
-        throw Exception('Format respons customer tidak valid');
-      }
-
-      final data = Map<String, dynamic>.from(body);
-      if (data['success'] != true) {
-        throw Exception(
-          (data['message'] ?? 'Data customer tidak ditemukan').toString(),
-        );
-      }
-
-      final rawCustomer = data['customer'];
-      if (rawCustomer is! Map) {
-        throw Exception('Data customer tidak tersedia');
-      }
-
-      final customer = Map<String, dynamic>.from(rawCustomer);
-
-      if (!mounted) return;
-      setState(() {
-        namaCustomerController.text = (customer['namaCustomer'] ?? '')
-            .toString();
-        noPolisiController.text = (customer['noPolisi'] ?? '').toString();
-        noTeleponController.text = (customer['noTelepon'] ?? '').toString();
-        kilometerController.text = (customer['kilometer'] ?? '').toString();
-        tipeKendaraanController.text = (customer['tipeKendaraan'] ?? '')
-            .toString();
-        noRangkaController.text = (customer['noRangka'] ?? '').toString();
-      });
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Data customer berhasil diambil dari Spreadsheet'),
-        ),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('Ambil data customer gagal: $e')));
-    } finally {
-      if (mounted) setState(() => sedangAmbilCustomer = false);
-    }
-  }
-
-  Future<void> updateSpreadsheet() async {
-    final operational = operationalNumberController.text.trim();
-    final endpoint = _linkSaSpreadsheetAktif.text.trim();
-    final namaSa = _namaSaSpreadsheetAktif.text.trim();
-
-    if (operational.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Operational Number belum diisi')),
-      );
-      return;
-    }
-    if (endpoint.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Link update Spreadsheet SA belum diisi')),
-      );
-      return;
-    }
-
-    final data = <Map<String, dynamic>>[
-      ...daftarSparePart.map(
-        (e) => {
-          'operationalNumber': operational,
-          'kode': e.kode,
-          'nama': e.nama,
-          'quantity': e.qty,
-        },
-      ),
-      ...daftarBahan.map(
-        (e) => {
-          'operationalNumber': operational,
-          'kode': e.kode,
-          'nama': e.nama,
-          'quantity': e.qty,
-        },
-      ),
-    ];
-
-    if (data.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Belum ada Spare Part atau Bahan untuk dikirim'),
-        ),
-      );
-      return;
-    }
-
-    setState(() => sedangUpdateSpreadsheet = true);
-    try {
-      // Link yang digunakan di sini adalah URL Web App Google Apps Script.
-      // Web App tersebut bertugas menghapus data lama lalu menulis data baru.
-      // Google Apps Script Web App tidak mengirim header CORS pada responsnya.
-      // Karena itu untuk Flutter Web kita gunakan simple POST (text/plain) agar
-      // browser tidak melakukan CORS preflight. Request tetap diproses Apps Script.
-      // Struktur JSON di bawah disamakan dengan doPost Apps Script: items + qty.
-      final payload = jsonEncode({
-        'operationalNumber': operational,
-        'items': data
-            .map(
-              (e) => {
-                'kode': e['kode'],
-                'nama': e['nama'],
-                'qty': e['quantity'],
-              },
-            )
-            .toList(),
-      });
-
-      try {
-        final response = await http.post(
-          Uri.parse(endpoint),
-          headers: {'Content-Type': 'text/plain;charset=utf-8'},
-          body: payload,
-        );
-
-        // Google Apps Script ContentService normalnya membalas POST dengan
-        // redirect HTTP 302 menuju script.googleusercontent.com. Pada Android,
-        // package:http dapat mengembalikan status 302 tersebut secara langsung.
-        // POST sudah diterima/diproses Apps Script, jadi 302 dianggap sukses.
-        final status = response.statusCode;
-        final berhasil = (status >= 200 && status < 300) || status == 302;
-        if (!berhasil) {
-          throw Exception('HTTP $status: ${response.body}');
-        }
-      } on http.ClientException catch (e) {
-        // Pada Flutter Web, Apps Script dapat sudah menerima dan memproses POST,
-        // tetapi browser menolak membaca respons redirect karena CORS.
-        // "Failed to fetch" pada tahap respons ini tidak berarti POST tidak terkirim.
-        final pesan = e.message.toLowerCase();
-        if (!pesan.contains('failed to fetch')) rethrow;
-      }
-
-      await simpanPengaturanSpreadsheet();
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Update Spreadsheet $namaSa telah dikirim (${data.length} baris). Cek spreadsheet untuk memastikan data terbaru sudah masuk.',
-          ),
-        ),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('Update Spreadsheet gagal: $e')));
-    } finally {
-      if (mounted) setState(() => sedangUpdateSpreadsheet = false);
-    }
-  }
-
-  // ============================================================
-  // DATABASE EXCEL
-  // ============================================================
-
-  Future<void> loadExcel() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final tersimpan = prefs.getString(_kunciDatabaseExcel);
-      final namaFile = prefs.getString(_kunciNamaDatabaseExcel);
-
-      Uint8List bytes;
-      String sumber;
-      if (tersimpan != null && tersimpan.isNotEmpty) {
-        bytes = Uint8List.fromList(base64Decode(tersimpan));
-        sumber = namaFile ?? 'Database import';
-      } else {
-        final data = await rootBundle.load('assets/project_estimasi.xlsx');
-        bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
-        sumber = 'Database bawaan';
-      }
-
-      _terapkanExcelBytes(bytes);
-      if (!mounted) return;
-      setState(() {
-        loadingExcel = false;
-        statusExcel =
-            '$sumber • ${spareParts.length} Spare Part • ${bahan.length} Bahan';
-      });
-    } catch (e) {
-      debugPrint('ERROR EXCEL: $e');
-      if (!mounted) return;
-      setState(() {
-        loadingExcel = false;
-        statusExcel = 'Gagal membaca database Excel';
-      });
-    }
-  }
-
-  void _terapkanExcelBytes(Uint8List bytes) {
-    final excel = Excel.decodeBytes(bytes);
-    if (cariSheet(excel, 'SPARE PART') == null ||
-        cariSheet(excel, 'BAHAN') == null) {
-      throw const FormatException('Sheet SPARE PART dan BAHAN wajib tersedia');
-    }
-    spareParts.clear();
-    bahan.clear();
-    bacaSparePart(excel);
-    bacaBahan(excel);
-    if (spareParts.isEmpty || bahan.isEmpty) {
-      throw const FormatException(
-        'Data SPARE PART atau BAHAN kosong/tidak sesuai format',
-      );
-    }
-  }
-
-  Future<void> importDatabaseExcel() async {
-    try {
-      final hasil = await FilePicker.platform.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: ['xlsx'],
-        withData: true,
-      );
-      if (hasil == null || hasil.files.isEmpty) return;
-      final file = hasil.files.single;
-      final bytes = file.bytes;
-      if (bytes == null || bytes.isEmpty) {
-        throw const FormatException('File tidak dapat dibaca');
-      }
-
-      // Validasi memakai list sementara agar database aktif tidak berubah jika file salah.
-      final excel = Excel.decodeBytes(bytes);
-      final sp = cariSheet(excel, 'SPARE PART');
-      final bh = cariSheet(excel, 'BAHAN');
-      if (sp == null || bh == null) {
-        throw const FormatException(
-          'Sheet SPARE PART dan BAHAN wajib tersedia',
-        );
-      }
-      int jumlahSp = 0;
-      for (int i = 1; i < sp.maxRows; i++) {
-        final row = sp.row(i);
-        if (cellText(row, 1).isNotEmpty || cellText(row, 2).isNotEmpty) {
-          jumlahSp++;
-        }
-      }
-      int jumlahBh = 0;
-      for (int i = 1; i < bh.maxRows; i++) {
-        final row = bh.row(i);
-        if (cellText(row, 0).isNotEmpty || cellText(row, 1).isNotEmpty) {
-          jumlahBh++;
-        }
-      }
-      if (jumlahSp == 0 || jumlahBh == 0) {
-        throw const FormatException(
-          'Data SPARE PART atau BAHAN kosong/tidak sesuai format',
-        );
-      }
-
-      if (!mounted) return;
-      final setuju = await showDialog<bool>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: const Text('Ganti Database Excel?'),
-          content: Text(
-            'File: ${file.name}\n\n'
-            '$jumlahSp Spare Part • $jumlahBh Bahan\n\n'
-            'Database Excel lama di aplikasi akan diganti. Estimasi favorit tetap tersimpan.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext, false),
-              child: const Text('Batal'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(dialogContext, true),
-              child: const Text('Import & Ganti'),
-            ),
-          ],
-        ),
-      );
-      if (setuju != true) return;
-
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_kunciDatabaseExcel, base64Encode(bytes));
-      await prefs.setString(_kunciNamaDatabaseExcel, file.name);
-      _terapkanExcelBytes(bytes);
-      if (!mounted) return;
-      setState(() {
-        loadingExcel = false;
-        statusExcel =
-            '${file.name} • ${spareParts.length} Spare Part • ${bahan.length} Bahan';
-      });
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Database Excel berhasil diganti')),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('Import gagal: $e')));
-    }
-  }
-
-  Sheet? cariSheet(Excel excel, String target) {
-    for (final nama in excel.tables.keys) {
-      if (nama.trim().toUpperCase() == target.trim().toUpperCase()) {
-        return excel.tables[nama];
-      }
-    }
-
-    return null;
-  }
-
-  void bacaSparePart(Excel excel) {
-    final sheet = cariSheet(excel, 'SPARE PART');
-
-    if (sheet == null) return;
-
-    for (int i = 1; i < sheet.maxRows; i++) {
-      final row = sheet.row(i);
-
-      final tipeKendaraan = cellText(row, 0);
-      final kode = cellText(row, 1);
-      final nama = cellText(row, 2);
-      final harga = cellHarga(row, 3);
-
-      if (kode.isEmpty && nama.isEmpty) continue;
-
-      spareParts.add(
-        DatabaseItem(
-          kode: kode,
-          nama: nama,
-          harga: harga,
-          tipeKendaraan: tipeKendaraan,
-        ),
-      );
-    }
-  }
-
-  void bacaBahan(Excel excel) {
-    final sheet = cariSheet(excel, 'BAHAN');
-
-    if (sheet == null) return;
-
-    for (int i = 1; i < sheet.maxRows; i++) {
-      final row = sheet.row(i);
-
-      final kode = cellText(row, 0);
-      final nama = cellText(row, 1);
-      final harga = cellHarga(row, 2);
-
-      if (kode.isEmpty && nama.isEmpty) continue;
-
-      bahan.add(DatabaseItem(kode: kode, nama: nama, harga: harga));
-    }
-  }
-
-  String cellText(List<Data?> row, int index) {
-    if (index >= row.length) return '';
-
-    final value = row[index]?.value;
-
-    if (value == null) return '';
-
-    if (value is TextCellValue) {
-      return value.value.toString().trim();
-    }
-
-    if (value is IntCellValue) {
-      return value.value.toString();
-    }
-
-    if (value is DoubleCellValue) {
-      return value.value.toString();
-    }
-
-    return value.toString().trim();
-  }
-
-  int cellHarga(List<Data?> row, int index) {
-    if (index >= row.length) return 0;
-
-    final value = row[index]?.value;
-
-    if (value == null) return 0;
-
-    if (value is IntCellValue) {
-      return value.value;
-    }
-
-    if (value is DoubleCellValue) {
-      return value.value.round();
-    }
-
-    String text;
-
-    if (value is TextCellValue) {
-      text = value.value.toString();
-    } else {
-      text = value.toString();
-    }
-
-    text = text.replaceAll(RegExp(r'[^0-9]'), '');
-
-    return int.tryParse(text) ?? 0;
-  }
-
-  // ============================================================
-  // FILTER ITEM
-  // ============================================================
-
-  List<ItemEstimasi> get daftarJasa =>
-      itemEstimasi.where((e) => e.kategori == KategoriEstimasi.jasa).toList();
-
-  List<ItemEstimasi> get daftarSparePart => itemEstimasi
-      .where((e) => e.kategori == KategoriEstimasi.sparePart)
-      .toList();
-
-  List<ItemEstimasi> get daftarBahan =>
-      itemEstimasi.where((e) => e.kategori == KategoriEstimasi.bahan).toList();
-
-  // ============================================================
-  // TOTAL + DISKON
-  // ============================================================
-
-  double subtotalKategori(List<ItemEstimasi> items) =>
-      items.fold(0.0, (total, item) => total + item.subtotal);
-
-  double diskonKategori(List<ItemEstimasi> items) =>
-      items.fold(0.0, (total, item) => total + item.nominalDiskon);
-
-  double totalKategori(List<ItemEstimasi> items) =>
-      items.fold(0.0, (total, item) => total + item.total);
-
-  double get subtotalJasa => subtotalKategori(daftarJasa);
-  double get diskonItemJasa => diskonKategori(daftarJasa);
-  double get totalJasaSebelumDiskonAkhir => totalKategori(daftarJasa);
-  double get diskonAkhirJasa =>
-      totalJasaSebelumDiskonAkhir * diskonAkhirJasaPersen / 100;
-  double get diskonJasa => diskonItemJasa + diskonAkhirJasa;
-  double get totalJasa => totalJasaSebelumDiskonAkhir - diskonAkhirJasa;
-
-  double get subtotalSparePart => subtotalKategori(daftarSparePart);
-  double get diskonItemSparePart => diskonKategori(daftarSparePart);
-  double get totalSparePartSebelumDiskonAkhir => totalKategori(daftarSparePart);
-  double get diskonAkhirSparePart =>
-      totalSparePartSebelumDiskonAkhir * diskonAkhirSparePartPersen / 100;
-  double get diskonSparePart => diskonItemSparePart + diskonAkhirSparePart;
-  double get totalSparePart =>
-      totalSparePartSebelumDiskonAkhir - diskonAkhirSparePart;
-
-  double get subtotalBahan => subtotalKategori(daftarBahan);
-  double get diskonItemBahan => diskonKategori(daftarBahan);
-  double get totalBahanSebelumDiskonAkhir => totalKategori(daftarBahan);
-  double get diskonAkhirBahan =>
-      totalBahanSebelumDiskonAkhir * diskonAkhirBahanPersen / 100;
-  double get diskonBahan => diskonItemBahan + diskonAkhirBahan;
-  double get totalBahan => totalBahanSebelumDiskonAkhir - diskonAkhirBahan;
-
-  double get subtotalKeseluruhan =>
-      subtotalJasa + subtotalSparePart + subtotalBahan;
-
-  double get totalSebelumDiskonGrand => totalJasa + totalSparePart + totalBahan;
-
-  double get diskonGrand => totalSebelumDiskonGrand * diskonGrandPersen / 100;
-
-  double get totalDiskon =>
-      diskonJasa + diskonSparePart + diskonBahan + diskonGrand;
-
-  double get grandTotal => totalSebelumDiskonGrand - diskonGrand;
-
-  // ============================================================
-  // TAMBAH PART / BAHAN
-  // ============================================================
-
-  void tambahDatabaseItem(
-    DatabaseItem databaseItem,
-    KategoriEstimasi kategori,
-  ) {
-    final index = itemEstimasi.indexWhere(
-      (item) =>
-          item.kode == databaseItem.kode &&
-          item.nama == databaseItem.nama &&
-          item.kategori == kategori,
-    );
-
-    setState(() {
-      if (index >= 0) {
-        itemEstimasi[index].qty += 1;
-      } else {
-        itemEstimasi.add(
-          ItemEstimasi(
-            id: DateTime.now().microsecondsSinceEpoch.toString(),
-            kode: databaseItem.kode,
-            nama: databaseItem.nama,
-            harga: databaseItem.harga,
-            kategori: kategori,
-            tipeKendaraan: databaseItem.tipeKendaraan,
-            qty: 1,
-          ),
-        );
-      }
-    });
-  }
-
-  // ============================================================
-  // JASA MANUAL
-  // ============================================================
-
-  void bukaJasaManual() {
-    final namaController = TextEditingController();
-    final hargaController = TextEditingController();
-
-    showDialog(
-      context: context,
-      builder: (dialogContext) {
-        return AlertDialog(
-          title: const Text('Tambah Jasa'),
-          content: SizedBox(
-            width: MediaQuery.sizeOf(dialogContext).width < 600
-                ? MediaQuery.sizeOf(dialogContext).width * 0.82
-                : 450,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: namaController,
-                  autofocus: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Nama Jasa',
-                    prefixIcon: Icon(Icons.build),
-                  ),
+          Future<List<Map<String, dynamic>>> _ambilSemuaBaris(
+            String tabel,
+            String kolom,
+          ) async {
+            const ukuranHalaman = 1000;
+            final hasil = <Map<String, dynamic>>[];
+            var mulai = 0;
+            while (true) {
+              final response = await Supabase.instance.client
+                  .from(tabel)
+                  .select(kolom)
+                  .range(mulai, mulai + ukuranHalaman - 1);
+              final page = (response as List)
+                  .whereType<Map>()
+                  .map((e) => Map<String, dynamic>.from(e))
+                  .toList();
+              hasil.addAll(page);
+              if (page.length < ukuranHalaman) break;
+              mulai += ukuranHalaman;
+            }
+            return hasil;
+          }
+
+          Future<void> _simpanCacheMasterSaatIni() async {
+            final prefs = await SharedPreferences.getInstance();
+            await prefs.setString(
+              _kCloudSparePart,
+              jsonEncode(
+                spareParts
+                    .map(
+                      (e) => {
+                        'kode_part': e.kode,
+                        'nama_part': e.nama,
+                        'tipe_kendaraan': e.tipeKendaraan,
+                        'harga': e.harga,
+                      },
+                    )
+                    .toList(),
+              ),
+            );
+            await prefs.setString(
+              _kCloudBahan,
+              jsonEncode(
+                bahan
+                    .map((e) => {'kode': e.kode, 'nama': e.nama, 'harga': e.harga})
+                    .toList(),
+              ),
+            );
+          }
+
+          Future<String> _versiMasterServer(String tabel) async {
+            final response = await Supabase.instance.client
+                .from(tabel)
+                .select('updated_at')
+                .order('updated_at', ascending: false)
+                .limit(1);
+            final rows = (response as List);
+            if (rows.isEmpty) return '';
+            final row = Map<String, dynamic>.from(rows.first as Map);
+            return (row['updated_at'] ?? '').toString();
+          }
+
+          Future<bool> _masterCloudBerubah() async {
+            final prefs = await SharedPreferences.getInstance();
+
+            // Dua query kecil saja: masing-masing mengambil 1 baris updated_at terbaru.
+            final versions = await Future.wait([
+              _versiMasterServer('eco_master_sparepart'),
+              _versiMasterServer('eco_master_bahan'),
+            ]);
+
+            final serverSp = versions[0];
+            final serverBh = versions[1];
+            final localSp = prefs.getString(_kCloudSparePartVersion) ?? '';
+            final localBh = prefs.getString(_kCloudBahanVersion) ?? '';
+
+            // Jika cache belum pernah punya versi, lakukan sinkron penuh sekali.
+            return serverSp != localSp || serverBh != localBh;
+          }
+
+          Future<void> _sinkronMasterCloud({
+            bool paksa = false,
+            bool tampilkanPesan = false,
+          }) async {
+            if (_sinkronMasterBerjalan || !_masterLokalSiap) return;
+            _sinkronMasterBerjalan = true;
+
+            if (mounted && tampilkanPesan) {
+              setState(() => statusExcel = 'Mengunduh master dari cloud...');
+            }
+
+            try {
+              await _refreshJumlahMasterLokal();
+              final kosong = _jumlahSparePartLokal == 0 || _jumlahBahanLokal == 0;
+              final berubah = paksa || kosong || await _masterCloudBerubah();
+
+              if (!berubah) {
+                debugPrint('MASTER CLOUD: tidak berubah; SQLite lokal dipakai.');
+                return;
+              }
+
+              final hasil = await Future.wait([
+                _ambilSemuaBaris(
+                  'eco_master_sparepart',
+                  'kode_part,nama_part,tipe_kendaraan,harga',
                 ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: hargaController,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'Harga Jasa',
-                    prefixText: 'Rp ',
-                  ),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () {
-                Navigator.pop(dialogContext);
-              },
-              child: const Text('Batal'),
-            ),
-            FilledButton(
-              onPressed: () async {
-                final nama = namaController.text.trim();
+                _ambilSemuaBaris('eco_master_bahan', 'kode,nama,harga'),
+              ]);
 
-                final harga =
-                    int.tryParse(
-                      hargaController.text.replaceAll(RegExp(r'[^0-9]'), ''),
+              final spRaw = hasil[0];
+              final bhRaw = hasil[1];
+
+              // Jangan pernah menghapus master lama bila download gagal/tidak lengkap.
+              if (spRaw.isEmpty || bhRaw.isEmpty) {
+                throw Exception(
+                  'Master cloud belum berhasil diunduh. '
+                  'Spare Part: ${spRaw.length}, Bahan: ${bhRaw.length}',
+                );
+              }
+
+              if (mounted && tampilkanPesan) {
+                setState(() {
+                  statusExcel =
+                      'Menyimpan ${spRaw.length} Spare Part • ${bhRaw.length} Bahan...';
+                });
+              }
+
+              final db = _masterDb!;
+
+              // Tulis ke tabel staging lebih dulu. Master aktif tidak disentuh
+              // sampai seluruh data baru berhasil disimpan.
+              await db.transaction((txn) async {
+                await txn.execute('DROP TABLE IF EXISTS sparepart_sync');
+                await txn.execute('DROP TABLE IF EXISTS bahan_sync');
+
+                await txn.execute(
+                  "CREATE TABLE sparepart_sync ("
+                  "kode_part TEXT PRIMARY KEY, "
+                  "nama_part TEXT NOT NULL, "
+                  "tipe_kendaraan TEXT NOT NULL DEFAULT '', "
+                  "harga INTEGER NOT NULL DEFAULT 0"
+                  ")",
+                );
+                await txn.execute(
+                  "CREATE TABLE bahan_sync ("
+                  "kode TEXT PRIMARY KEY, "
+                  "nama TEXT NOT NULL, "
+                  "harga INTEGER NOT NULL DEFAULT 0"
+                  ")",
+                );
+
+                var batch = txn.batch();
+                var n = 0;
+
+                for (final e in spRaw) {
+                  final kode = (e['kode_part'] ?? '').toString().trim();
+                  final nama = (e['nama_part'] ?? '').toString().trim();
+                  if (kode.isEmpty && nama.isEmpty) continue;
+
+                  batch.insert('sparepart_sync', {
+                    'kode_part': kode,
+                    'nama_part': nama,
+                    'tipe_kendaraan': (e['tipe_kendaraan'] ?? '').toString().trim(),
+                    'harga': (e['harga'] as num?)?.toInt() ?? 0,
+                  }, conflictAlgorithm: ConflictAlgorithm.replace);
+
+                  n++;
+                  if (n % 500 == 0) {
+                    await batch.commit(noResult: true);
+                    batch = txn.batch();
+                  }
+                }
+                await batch.commit(noResult: true);
+
+                batch = txn.batch();
+                for (final e in bhRaw) {
+                  final kode = (e['kode'] ?? '').toString().trim();
+                  final nama = (e['nama'] ?? '').toString().trim();
+                  if (kode.isEmpty && nama.isEmpty) continue;
+
+                  batch.insert('bahan_sync', {
+                    'kode': kode,
+                    'nama': nama,
+                    'harga': (e['harga'] as num?)?.toInt() ?? 0,
+                  }, conflictAlgorithm: ConflictAlgorithm.replace);
+                }
+                await batch.commit(noResult: true);
+
+                final spCount =
+                    Sqflite.firstIntValue(
+                      await txn.rawQuery('SELECT COUNT(*) FROM sparepart_sync'),
+                    ) ??
+                    0;
+                final bhCount =
+                    Sqflite.firstIntValue(
+                      await txn.rawQuery('SELECT COUNT(*) FROM bahan_sync'),
                     ) ??
                     0;
 
-                if (nama.isEmpty || harga <= 0) return;
-
-                // Setiap jasa manual otomatis menjadi Master Jasa.
-                // Duplikat dicegah berdasarkan nama jasa + tipe kendaraan.
-                final tipe = tipeKendaraanController.text.trim();
-                final indexMaster = jasaDatabase.indexWhere(
-                  (e) =>
-                      e.nama.trim().toLowerCase() == nama.toLowerCase() &&
-                      e.tipeKendaraan.trim().toLowerCase() ==
-                          tipe.toLowerCase(),
-                );
-                if (indexMaster >= 0) {
-                  jasaDatabase[indexMaster].harga = harga;
-                } else {
-                  jasaDatabase.add(
-                    DatabaseItem(
-                      kode: '',
-                      nama: nama,
-                      harga: harga,
-                      tipeKendaraan: tipe,
-                    ),
+                if (spCount == 0 || bhCount == 0) {
+                  throw Exception(
+                    'Data staging kosong. Spare Part: $spCount, Bahan: $bhCount',
                   );
                 }
-                await simpanDatabaseManual();
-                if (!mounted || !dialogContext.mounted) return;
 
-                setState(() {
-                  itemEstimasi.add(
-                    ItemEstimasi(
-                      id: DateTime.now().microsecondsSinceEpoch.toString(),
-                      kode: '',
-                      nama: nama,
-                      harga: harga,
-                      kategori: KategoriEstimasi.jasa,
-                      qty: 1,
+                // Baru setelah staging valid, ganti master lokal secara atomik.
+                await txn.delete('sparepart');
+                await txn.delete('bahan');
+
+                await txn.execute(
+                  'INSERT OR REPLACE INTO sparepart '
+                  '(kode_part,nama_part,tipe_kendaraan,harga) '
+                  'SELECT kode_part,nama_part,tipe_kendaraan,harga '
+                  'FROM sparepart_sync',
+                );
+                await txn.execute(
+                  'INSERT OR REPLACE INTO bahan (kode,nama,harga) '
+                  'SELECT kode,nama,harga FROM bahan_sync',
+                );
+
+                await txn.execute('DROP TABLE sparepart_sync');
+                await txn.execute('DROP TABLE bahan_sync');
+              });
+
+              final versions = await Future.wait([
+                _versiMasterServer('eco_master_sparepart'),
+                _versiMasterServer('eco_master_bahan'),
+              ]);
+
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.setString(_kCloudSparePartVersion, versions[0]);
+              await prefs.setString(_kCloudBahanVersion, versions[1]);
+
+              // Bersihkan cache JSON besar dari versi lama.
+              await prefs.remove(_kCloudSparePart);
+              await prefs.remove(_kCloudBahan);
+
+              await _refreshJumlahMasterLokal();
+
+              if (!mounted) return;
+              setState(() {
+                statusExcel =
+                    'Master lokal • $_jumlahSparePartLokal Spare Part • $_jumlahBahanLokal Bahan';
+              });
+
+              if (tampilkanPesan) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      'Sinkronisasi selesai: $_jumlahSparePartLokal Spare Part '
+                      'dan $_jumlahBahanLokal Bahan.',
                     ),
-                  );
+                  ),
+                );
+              }
+            } catch (e) {
+              debugPrint('SINKRON MASTER CLOUD ERROR: $e');
+
+              await _refreshJumlahMasterLokal();
+
+              if (mounted) {
+                setState(() {
+                  statusExcel = _jumlahSparePartLokal > 0
+                      ? 'Master lokal • $_jumlahSparePartLokal Spare Part • '
+                            '$_jumlahBahanLokal Bahan • cloud gagal diperbarui'
+                      : 'Sinkronisasi master gagal • tekan Sinkron Master';
                 });
 
-                if (dialogContext.mounted) {
-                  Navigator.pop(dialogContext);
+                if (tampilkanPesan) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text('Sinkronisasi master gagal: $e'),
+                      duration: const Duration(seconds: 6),
+                    ),
+                  );
                 }
-              },
-              child: const Text('Tambahkan'),
-            ),
-          ],
-        );
-      },
-    );
-  }
+              }
+            } finally {
+              _sinkronMasterBerjalan = false;
+            }
+          }
 
-  // ============================================================
-  // PENCARIAN
-  // ============================================================
+          Future<void> sinkronMasterManual() async {
+            await _sinkronMasterCloud(paksa: true, tampilkanPesan: true);
+          }
 
-  void bukaPencarian(
-    String judul,
-    List<DatabaseItem> source,
-    KategoriEstimasi kategori,
-  ) {
-    showDialog(
-      context: context,
-      builder: (dialogContext) {
-        String keyword = '';
+          Future<void> _simpanItemMasterCloud(
+            int tab,
+            DatabaseItem? lama,
+            DatabaseItem baru,
+          ) async {
+            final client = Supabase.instance.client;
+            if (tab == 1) {
+              if (lama == null) {
+                await client.from('eco_master_sparepart').insert({
+                  'kode_part': baru.kode,
+                  'nama_part': baru.nama,
+                  'tipe_kendaraan': baru.tipeKendaraan,
+                  'harga': baru.harga,
+                });
+              } else {
+                var q = client
+                    .from('eco_master_sparepart')
+                    .update({
+                      'kode_part': baru.kode,
+                      'nama_part': baru.nama,
+                      'tipe_kendaraan': baru.tipeKendaraan,
+                      'harga': baru.harga,
+                    })
+                    .eq('kode_part', lama.kode);
+                if (lama.tipeKendaraan.isNotEmpty) {
+                  q = q.eq('tipe_kendaraan', lama.tipeKendaraan);
+                }
+                await q;
+              }
+            } else if (tab == 2) {
+              if (lama == null) {
+                await client.from('eco_master_bahan').insert({
+                  'kode': baru.kode,
+                  'nama': baru.nama,
+                  'harga': baru.harga,
+                });
+              } else {
+                await client
+                    .from('eco_master_bahan')
+                    .update({'kode': baru.kode, 'nama': baru.nama, 'harga': baru.harga})
+                    .eq('kode', lama.kode);
+              }
+            }
+          }
 
-        return StatefulBuilder(
-          builder: (context, setDialogState) {
-            List<DatabaseItem> hasil = [];
+          Future<void> _hapusItemMasterCloud(int tab, DatabaseItem item) async {
+            final client = Supabase.instance.client;
+            if (tab == 1) {
+              var q = client
+                  .from('eco_master_sparepart')
+                  .delete()
+                  .eq('kode_part', item.kode);
+              if (item.tipeKendaraan.isNotEmpty) {
+                q = q.eq('tipe_kendaraan', item.tipeKendaraan);
+              }
+              await q;
+            } else if (tab == 2) {
+              await client.from('eco_master_bahan').delete().eq('kode', item.kode);
+            }
+          }
 
-            if (keyword.trim().isNotEmpty) {
-              final query = keyword.trim().toLowerCase();
+          @override
+          void dispose() {
+            namaCustomerController.dispose();
+            noPolisiController.dispose();
+            noTeleponController.dispose();
+            kilometerController.dispose();
+            tipeKendaraanController.dispose();
+            noRangkaController.dispose();
+            templateWaTemuanController.dispose();
+            namaServiceAdvisorController.dispose();
+            noWaServiceAdvisorController.dispose();
+            namaRekeningController.dispose();
+            namaBankController.dispose();
+            nomorRekeningController.dispose();
+            unawaited(_masterDb?.close());
+            operationalNumberController.dispose();
+            namaSa1Controller.dispose();
+            linkSa1Controller.dispose();
+            namaSa2Controller.dispose();
+            linkSa2Controller.dispose();
+            namaSa3Controller.dispose();
+            linkSa3Controller.dispose();
+            if (_ecoFindingsChannel != null) {
+              unawaited(Supabase.instance.client.removeChannel(_ecoFindingsChannel!));
+            }
+            if (_ecoPartOrdersChannel != null) {
+              unawaited(Supabase.instance.client.removeChannel(_ecoPartOrdersChannel!));
+            }
+            if (_ecoPartOrderItemsChannel != null) {
+              unawaited(Supabase.instance.client.removeChannel(_ecoPartOrderItemsChannel!));
+            }
+            super.dispose();
+          }
 
-              hasil = source
-                  .where((item) {
-                    return item.kode.toLowerCase().contains(query) ||
-                        item.nama.toLowerCase().contains(query) ||
-                        item.tipeKendaraan.toLowerCase().contains(query);
-                  })
-                  .take(50)
-                  .toList();
+          static const String _kSa1Nama = 'spreadsheet_sa1_nama_v1';
+          static const String _kSa1Link = 'spreadsheet_sa1_link_v1';
+          static const String _kSa2Nama = 'spreadsheet_sa2_nama_v1';
+          static const String _kSa2Link = 'spreadsheet_sa2_link_v1';
+          static const String _kSa3Nama = 'spreadsheet_sa3_nama_v1';
+          static const String _kSa3Link = 'spreadsheet_sa3_link_v1';
+
+          Future<void> loadPengaturanSpreadsheet() async {
+            final prefs = await SharedPreferences.getInstance();
+            namaSa1Controller.text = prefs.getString(_kSa1Nama) ?? 'DIAN';
+            linkSa1Controller.text = prefs.getString(_kSa1Link) ?? '';
+            namaSa2Controller.text = prefs.getString(_kSa2Nama) ?? 'DENDI';
+            linkSa2Controller.text = prefs.getString(_kSa2Link) ?? '';
+            namaSa3Controller.text = prefs.getString(_kSa3Nama) ?? 'ASEP';
+            linkSa3Controller.text = prefs.getString(_kSa3Link) ?? '';
+            if (mounted) setState(() {});
+          }
+
+          Future<void> simpanPengaturanSpreadsheet() async {
+            final prefs = await SharedPreferences.getInstance();
+            await prefs.setString(_kSa1Nama, namaSa1Controller.text.trim());
+            await prefs.setString(_kSa1Link, linkSa1Controller.text.trim());
+            await prefs.setString(_kSa2Nama, namaSa2Controller.text.trim());
+            await prefs.setString(_kSa2Link, linkSa2Controller.text.trim());
+            await prefs.setString(_kSa3Nama, namaSa3Controller.text.trim());
+            await prefs.setString(_kSa3Link, linkSa3Controller.text.trim());
+            if (!mounted) return;
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Pengaturan Spreadsheet tersimpan')),
+            );
+          }
+
+          TextEditingController get _namaSaSpreadsheetAktif {
+            switch (saSpreadsheetTerpilih) {
+              case 2:
+                return namaSa2Controller;
+              case 3:
+                return namaSa3Controller;
+              default:
+                return namaSa1Controller;
+            }
+          }
+
+          TextEditingController get _linkSaSpreadsheetAktif {
+            switch (saSpreadsheetTerpilih) {
+              case 2:
+                return linkSa2Controller;
+              case 3:
+                return linkSa3Controller;
+              default:
+                return linkSa1Controller;
+            }
+          }
+
+          Future<void> ambilCustomerSpreadsheet() async {
+            final endpointDasar = _linkSaSpreadsheetAktif.text.trim();
+
+            if (endpointDasar.isEmpty) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('Link Spreadsheet SA belum diisi di pengaturan'),
+                ),
+              );
+              return;
             }
 
-            return Dialog(
-              insetPadding: const EdgeInsets.all(16),
-              child: SizedBox(
-                width: MediaQuery.sizeOf(dialogContext).width < 720
-                    ? MediaQuery.sizeOf(dialogContext).width - 32
-                    : 680,
-                height: MediaQuery.sizeOf(dialogContext).height < 700
-                    ? MediaQuery.sizeOf(dialogContext).height * 0.78
-                    : 650,
-                child: Column(
-                  children: [
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(20),
-                      decoration: const BoxDecoration(
-                        color: biruUtama,
-                        borderRadius: BorderRadius.vertical(
-                          top: Radius.circular(12),
-                        ),
-                      ),
-                      child: Text(
-                        judul,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 20,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: TextField(
-                        autofocus: true,
-                        decoration: InputDecoration(
-                          prefixIcon: Icon(Icons.search),
-                          labelText: kategori == KategoriEstimasi.sparePart
-                              ? 'Cari kode, nama part, atau tipe kendaraan'
-                              : 'Cari kode atau nama',
-                          hintText: kategori == KategoriEstimasi.sparePart
-                              ? 'Contoh: OIL FILTER, D15601, atau M804'
-                              : 'Ketik kode atau nama item',
-                        ),
-                        onChanged: (value) {
-                          setDialogState(() {
-                            keyword = value;
-                          });
-                        },
-                      ),
-                    ),
-                    Expanded(
-                      child: keyword.trim().isEmpty
-                          ? const Center(
-                              child: Text('Ketik kode atau nama untuk mencari'),
-                            )
-                          : hasil.isEmpty
-                          ? const Center(child: Text('Data tidak ditemukan'))
-                          : ListView.separated(
-                              itemCount: hasil.length,
-                              separatorBuilder: (_, __) =>
-                                  const Divider(height: 1),
-                              itemBuilder: (context, index) {
-                                final item = hasil[index];
+            setState(() => sedangAmbilCustomer = true);
 
-                                return ListTile(
-                                  leading: CircleAvatar(
-                                    backgroundColor: biruMuda,
-                                    child: Icon(
-                                      kategori == KategoriEstimasi.sparePart
-                                          ? Icons.settings
-                                          : Icons.inventory_2,
-                                      color: biruUtama,
-                                    ),
-                                  ),
-                                  title: Text(
-                                    item.nama,
-                                    style: const TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                  ),
-                                  subtitle:
-                                      kategori == KategoriEstimasi.sparePart
-                                      ? Text(
-                                          item.tipeKendaraan.isEmpty
-                                              ? 'Kode: ${item.kode}'
-                                              : 'Kode: ${item.kode}\n'
-                                                    'Tipe Kendaraan: ${item.tipeKendaraan}',
-                                        )
-                                      : Text('Kode: ${item.kode}'),
-                                  trailing: Text(
-                                    rupiah(item.harga.toDouble()),
-                                    style: const TextStyle(
-                                      color: biruUtama,
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                  ),
-                                  onTap: () {
-                                    tambahDatabaseItem(item, kategori);
+            try {
+              final uriDasar = Uri.parse(endpointDasar);
+              final uri = uriDasar.replace(
+                queryParameters: {...uriDasar.queryParameters, 'action': 'customer'},
+              );
 
-                                    Navigator.pop(dialogContext);
-                                  },
-                                );
-                              },
+              final response = await http.get(uri);
+
+              if (response.statusCode < 200 || response.statusCode >= 300) {
+                throw Exception('HTTP ${response.statusCode}');
+              }
+
+              final body = jsonDecode(response.body);
+              if (body is! Map) {
+                throw Exception('Format respons customer tidak valid');
+              }
+
+              final data = Map<String, dynamic>.from(body);
+              if (data['success'] != true) {
+                throw Exception(
+                  (data['message'] ?? 'Data customer tidak ditemukan').toString(),
+                );
+              }
+
+              final rawCustomer = data['customer'];
+              if (rawCustomer is! Map) {
+                throw Exception('Data customer tidak tersedia');
+              }
+
+              final customer = Map<String, dynamic>.from(rawCustomer);
+
+              if (!mounted) return;
+              setState(() {
+                namaCustomerController.text = (customer['namaCustomer'] ?? '')
+                    .toString();
+                noPolisiController.text = (customer['noPolisi'] ?? '').toString();
+                noTeleponController.text = (customer['noTelepon'] ?? '').toString();
+                kilometerController.text = (customer['kilometer'] ?? '').toString();
+                tipeKendaraanController.text = (customer['tipeKendaraan'] ?? '')
+                    .toString();
+                noRangkaController.text = (customer['noRangka'] ?? '').toString();
+              });
+
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('Data customer berhasil diambil dari Spreadsheet'),
+                ),
+              );
+            } catch (e) {
+              if (!mounted) return;
+              ScaffoldMessenger.of(
+                context,
+              ).showSnackBar(SnackBar(content: Text('Ambil data customer gagal: $e')));
+            } finally {
+              if (mounted) setState(() => sedangAmbilCustomer = false);
+            }
+          }
+
+          Future<void> updateSpreadsheet() async {
+            final operational = operationalNumberController.text.trim();
+            final endpoint = _linkSaSpreadsheetAktif.text.trim();
+            final namaSa = _namaSaSpreadsheetAktif.text.trim();
+
+            if (operational.isEmpty) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Operational Number belum diisi')),
+              );
+              return;
+            }
+            if (endpoint.isEmpty) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Link update Spreadsheet SA belum diisi')),
+              );
+              return;
+            }
+
+            final data = <Map<String, dynamic>>[
+              ...daftarSparePart.map(
+                (e) => {
+                  'operationalNumber': operational,
+                  'kode': e.kode,
+                  'nama': e.nama,
+                  'quantity': e.qty,
+                },
+              ),
+              ...daftarBahan.map(
+                (e) => {
+                  'operationalNumber': operational,
+                  'kode': e.kode,
+                  'nama': e.nama,
+                  'quantity': e.qty,
+                },
+              ),
+            ];
+
+            if (data.isEmpty) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('Belum ada Spare Part atau Bahan untuk dikirim'),
+                ),
+              );
+              return;
+            }
+
+            setState(() => sedangUpdateSpreadsheet = true);
+            try {
+              // Link yang digunakan di sini adalah URL Web App Google Apps Script.
+              // Web App tersebut bertugas menghapus data lama lalu menulis data baru.
+              // Google Apps Script Web App tidak mengirim header CORS pada responsnya.
+              // Karena itu untuk Flutter Web kita gunakan simple POST (text/plain) agar
+              // browser tidak melakukan CORS preflight. Request tetap diproses Apps Script.
+              // Struktur JSON di bawah disamakan dengan doPost Apps Script: items + qty.
+              final payload = jsonEncode({
+                'operationalNumber': operational,
+                'items': data
+                    .map(
+                      (e) => {
+                        'kode': e['kode'],
+                        'nama': e['nama'],
+                        'qty': e['quantity'],
+                      },
+                    )
+                    .toList(),
+              });
+
+              try {
+                final response = await http.post(
+                  Uri.parse(endpoint),
+                  headers: {'Content-Type': 'text/plain;charset=utf-8'},
+                  body: payload,
+                );
+
+                // Google Apps Script ContentService normalnya membalas POST dengan
+                // redirect HTTP 302 menuju script.googleusercontent.com. Pada Android,
+                // package:http dapat mengembalikan status 302 tersebut secara langsung.
+                // POST sudah diterima/diproses Apps Script, jadi 302 dianggap sukses.
+                final status = response.statusCode;
+                final berhasil = (status >= 200 && status < 300) || status == 302;
+                if (!berhasil) {
+                  throw Exception('HTTP $status: ${response.body}');
+                }
+              } on http.ClientException catch (e) {
+                // Pada Flutter Web, Apps Script dapat sudah menerima dan memproses POST,
+                // tetapi browser menolak membaca respons redirect karena CORS.
+                // "Failed to fetch" pada tahap respons ini tidak berarti POST tidak terkirim.
+                final pesan = e.message.toLowerCase();
+                if (!pesan.contains('failed to fetch')) rethrow;
+              }
+
+              await simpanPengaturanSpreadsheet();
+              if (!mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    'Update Spreadsheet $namaSa telah dikirim (${data.length} baris). Cek spreadsheet untuk memastikan data terbaru sudah masuk.',
+                  ),
+                ),
+              );
+            } catch (e) {
+              if (!mounted) return;
+              ScaffoldMessenger.of(
+                context,
+              ).showSnackBar(SnackBar(content: Text('Update Spreadsheet gagal: $e')));
+            } finally {
+              if (mounted) setState(() => sedangUpdateSpreadsheet = false);
+            }
+          }
+
+          // ============================================================
+          // DATABASE EXCEL
+          // ============================================================
+
+          Future<void> loadExcel() async {
+            try {
+              final prefs = await SharedPreferences.getInstance();
+              final tersimpan = prefs.getString(_kunciDatabaseExcel);
+              final namaFile = prefs.getString(_kunciNamaDatabaseExcel);
+
+              Uint8List bytes;
+              String sumber;
+              if (tersimpan != null && tersimpan.isNotEmpty) {
+                bytes = Uint8List.fromList(base64Decode(tersimpan));
+                sumber = namaFile ?? 'Database import';
+              } else {
+                final data = await rootBundle.load('assets/project_estimasi.xlsx');
+                bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+                sumber = 'Database bawaan';
+              }
+
+              _terapkanExcelBytes(bytes);
+              if (!mounted) return;
+              setState(() {
+                loadingExcel = false;
+                statusExcel =
+                    '$sumber • ${spareParts.length} Spare Part • ${bahan.length} Bahan';
+              });
+            } catch (e) {
+              debugPrint('ERROR EXCEL: $e');
+              if (!mounted) return;
+              setState(() {
+                loadingExcel = false;
+                statusExcel = 'Gagal membaca database Excel';
+              });
+            }
+          }
+
+          void _terapkanExcelBytes(Uint8List bytes) {
+            final excel = Excel.decodeBytes(bytes);
+            if (cariSheet(excel, 'SPARE PART') == null ||
+                cariSheet(excel, 'BAHAN') == null) {
+              throw const FormatException('Sheet SPARE PART dan BAHAN wajib tersedia');
+            }
+            spareParts.clear();
+            bahan.clear();
+            bacaSparePart(excel);
+            bacaBahan(excel);
+            if (spareParts.isEmpty || bahan.isEmpty) {
+              throw const FormatException(
+                'Data SPARE PART atau BAHAN kosong/tidak sesuai format',
+              );
+            }
+          }
+
+          Future<void> importDatabaseExcel() async {
+            try {
+              final hasil = await FilePicker.platform.pickFiles(
+                type: FileType.custom,
+                allowedExtensions: ['xlsx'],
+                withData: true,
+              );
+              if (hasil == null || hasil.files.isEmpty) return;
+              final file = hasil.files.single;
+              final bytes = file.bytes;
+              if (bytes == null || bytes.isEmpty) {
+                throw const FormatException('File tidak dapat dibaca');
+              }
+
+              // Validasi memakai list sementara agar database aktif tidak berubah jika file salah.
+              final excel = Excel.decodeBytes(bytes);
+              final sp = cariSheet(excel, 'SPARE PART');
+              final bh = cariSheet(excel, 'BAHAN');
+              if (sp == null || bh == null) {
+                throw const FormatException(
+                  'Sheet SPARE PART dan BAHAN wajib tersedia',
+                );
+              }
+              int jumlahSp = 0;
+              for (int i = 1; i < sp.maxRows; i++) {
+                final row = sp.row(i);
+                if (cellText(row, 1).isNotEmpty || cellText(row, 2).isNotEmpty) {
+                  jumlahSp++;
+                }
+              }
+              int jumlahBh = 0;
+              for (int i = 1; i < bh.maxRows; i++) {
+                final row = bh.row(i);
+                if (cellText(row, 0).isNotEmpty || cellText(row, 1).isNotEmpty) {
+                  jumlahBh++;
+                }
+              }
+              if (jumlahSp == 0 || jumlahBh == 0) {
+                throw const FormatException(
+                  'Data SPARE PART atau BAHAN kosong/tidak sesuai format',
+                );
+              }
+
+              if (!mounted) return;
+              final setuju = await showDialog<bool>(
+                context: context,
+                builder: (dialogContext) => AlertDialog(
+                  title: const Text('Ganti Database Excel?'),
+                  content: Text(
+                    'File: ${file.name}\n\n'
+                    '$jumlahSp Spare Part • $jumlahBh Bahan\n\n'
+                    'Database Excel lama di aplikasi akan diganti. Estimasi favorit tetap tersimpan.',
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(dialogContext, false),
+                      child: const Text('Batal'),
+                    ),
+                    FilledButton(
+                      onPressed: () => Navigator.pop(dialogContext, true),
+                      child: const Text('Import & Ganti'),
+                    ),
+                  ],
+                ),
+              );
+              if (setuju != true) return;
+
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.setString(_kunciDatabaseExcel, base64Encode(bytes));
+              await prefs.setString(_kunciNamaDatabaseExcel, file.name);
+              _terapkanExcelBytes(bytes);
+              if (!mounted) return;
+              setState(() {
+                loadingExcel = false;
+                statusExcel =
+                    '${file.name} • ${spareParts.length} Spare Part • ${bahan.length} Bahan';
+              });
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Database Excel berhasil diganti')),
+              );
+            } catch (e) {
+              if (!mounted) return;
+              ScaffoldMessenger.of(
+                context,
+              ).showSnackBar(SnackBar(content: Text('Import gagal: $e')));
+            }
+          }
+
+          Sheet? cariSheet(Excel excel, String target) {
+            for (final nama in excel.tables.keys) {
+              if (nama.trim().toUpperCase() == target.trim().toUpperCase()) {
+                return excel.tables[nama];
+              }
+            }
+
+            return null;
+          }
+
+          void bacaSparePart(Excel excel) {
+            final sheet = cariSheet(excel, 'SPARE PART');
+
+            if (sheet == null) return;
+
+            for (int i = 1; i < sheet.maxRows; i++) {
+              final row = sheet.row(i);
+
+              final tipeKendaraan = cellText(row, 0);
+              final kode = cellText(row, 1);
+              final nama = cellText(row, 2);
+              final harga = cellHarga(row, 3);
+
+              if (kode.isEmpty && nama.isEmpty) continue;
+
+              spareParts.add(
+                DatabaseItem(
+                  kode: kode,
+                  nama: nama,
+                  harga: harga,
+                  tipeKendaraan: tipeKendaraan,
+                ),
+              );
+            }
+          }
+
+          void bacaBahan(Excel excel) {
+            final sheet = cariSheet(excel, 'BAHAN');
+
+            if (sheet == null) return;
+
+            for (int i = 1; i < sheet.maxRows; i++) {
+              final row = sheet.row(i);
+
+              final kode = cellText(row, 0);
+              final nama = cellText(row, 1);
+              final harga = cellHarga(row, 2);
+
+              if (kode.isEmpty && nama.isEmpty) continue;
+
+              bahan.add(DatabaseItem(kode: kode, nama: nama, harga: harga));
+            }
+          }
+
+          String cellText(List<Data?> row, int index) {
+            if (index >= row.length) return '';
+
+            final value = row[index]?.value;
+
+            if (value == null) return '';
+
+            if (value is TextCellValue) {
+              return value.value.toString().trim();
+            }
+
+            if (value is IntCellValue) {
+              return value.value.toString();
+            }
+
+            if (value is DoubleCellValue) {
+              return value.value.toString();
+            }
+
+            return value.toString().trim();
+          }
+
+          int cellHarga(List<Data?> row, int index) {
+            if (index >= row.length) return 0;
+
+            final value = row[index]?.value;
+
+            if (value == null) return 0;
+
+            if (value is IntCellValue) {
+              return value.value;
+            }
+
+            if (value is DoubleCellValue) {
+              return value.value.round();
+            }
+
+            String text;
+
+            if (value is TextCellValue) {
+              text = value.value.toString();
+            } else {
+              text = value.toString();
+            }
+
+            text = text.replaceAll(RegExp(r'[^0-9]'), '');
+
+            return int.tryParse(text) ?? 0;
+          }
+
+          // ============================================================
+          // FILTER ITEM
+          // ============================================================
+
+          List<ItemEstimasi> get daftarJasa =>
+              itemEstimasi.where((e) => e.kategori == KategoriEstimasi.jasa).toList();
+
+          List<ItemEstimasi> get daftarSparePart => itemEstimasi
+              .where((e) => e.kategori == KategoriEstimasi.sparePart)
+              .toList();
+
+          List<ItemEstimasi> get daftarBahan =>
+              itemEstimasi.where((e) => e.kategori == KategoriEstimasi.bahan).toList();
+
+          // ============================================================
+          // TOTAL + DISKON
+          // ============================================================
+
+          double subtotalKategori(List<ItemEstimasi> items) =>
+              items.fold(0.0, (total, item) => total + item.subtotal);
+
+          double diskonKategori(List<ItemEstimasi> items) =>
+              items.fold(0.0, (total, item) => total + item.nominalDiskon);
+
+          double totalKategori(List<ItemEstimasi> items) =>
+              items.fold(0.0, (total, item) => total + item.total);
+
+          double get subtotalJasa => subtotalKategori(daftarJasa);
+          double get diskonItemJasa => diskonKategori(daftarJasa);
+          double get totalJasaSebelumDiskonAkhir => totalKategori(daftarJasa);
+          double get diskonAkhirJasa =>
+              totalJasaSebelumDiskonAkhir * diskonAkhirJasaPersen / 100;
+          double get diskonJasa => diskonItemJasa + diskonAkhirJasa;
+          double get totalJasa => totalJasaSebelumDiskonAkhir - diskonAkhirJasa;
+
+          double get subtotalSparePart => subtotalKategori(daftarSparePart);
+          double get diskonItemSparePart => diskonKategori(daftarSparePart);
+          double get totalSparePartSebelumDiskonAkhir => totalKategori(daftarSparePart);
+          double get diskonAkhirSparePart =>
+              totalSparePartSebelumDiskonAkhir * diskonAkhirSparePartPersen / 100;
+          double get diskonSparePart => diskonItemSparePart + diskonAkhirSparePart;
+          double get totalSparePart =>
+              totalSparePartSebelumDiskonAkhir - diskonAkhirSparePart;
+
+          double get subtotalBahan => subtotalKategori(daftarBahan);
+          double get diskonItemBahan => diskonKategori(daftarBahan);
+          double get totalBahanSebelumDiskonAkhir => totalKategori(daftarBahan);
+          double get diskonAkhirBahan =>
+              totalBahanSebelumDiskonAkhir * diskonAkhirBahanPersen / 100;
+          double get diskonBahan => diskonItemBahan + diskonAkhirBahan;
+          double get totalBahan => totalBahanSebelumDiskonAkhir - diskonAkhirBahan;
+
+          double get subtotalKeseluruhan =>
+              subtotalJasa + subtotalSparePart + subtotalBahan;
+
+          double get totalSebelumDiskonGrand => totalJasa + totalSparePart + totalBahan;
+
+          double get diskonGrand => totalSebelumDiskonGrand * diskonGrandPersen / 100;
+
+          double get totalDiskon =>
+              diskonJasa + diskonSparePart + diskonBahan + diskonGrand;
+
+          double get grandTotal => totalSebelumDiskonGrand - diskonGrand;
+
+          // ============================================================
+          // TAMBAH PART / BAHAN
+          // ============================================================
+
+          void tambahDatabaseItem(
+            DatabaseItem databaseItem,
+            KategoriEstimasi kategori,
+          ) {
+            final index = itemEstimasi.indexWhere(
+              (item) =>
+                  item.kode == databaseItem.kode &&
+                  item.nama == databaseItem.nama &&
+                  item.kategori == kategori,
+            );
+
+            setState(() {
+              if (index >= 0) {
+                itemEstimasi[index].qty += 1;
+              } else {
+                itemEstimasi.add(
+                  ItemEstimasi(
+                    id: DateTime.now().microsecondsSinceEpoch.toString(),
+                    kode: databaseItem.kode,
+                    nama: databaseItem.nama,
+                    harga: databaseItem.harga,
+                    kategori: kategori,
+                    tipeKendaraan: databaseItem.tipeKendaraan,
+                    qty: 1,
+                  ),
+                );
+              }
+            });
+          }
+
+          // ============================================================
+          // JASA MANUAL
+          // ============================================================
+
+          void bukaJasaManual() {
+            final namaController = TextEditingController();
+            final hargaController = TextEditingController();
+
+            showDialog(
+              context: context,
+              builder: (dialogContext) {
+                return AlertDialog(
+                  title: const Text('Tambah Jasa'),
+                  content: SizedBox(
+                    width: MediaQuery.sizeOf(dialogContext).width < 600
+                        ? MediaQuery.sizeOf(dialogContext).width * 0.82
+                        : 450,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        TextField(
+                          controller: namaController,
+                          autofocus: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Nama Jasa',
+                            prefixIcon: Icon(Icons.build),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        TextField(
+                          controller: hargaController,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            labelText: 'Harga Jasa',
+                            prefixText: 'Rp ',
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () {
+                        Navigator.pop(dialogContext);
+                      },
+                      child: const Text('Batal'),
+                    ),
+                    FilledButton(
+                      onPressed: () async {
+                        final nama = namaController.text.trim();
+
+                        final harga =
+                            int.tryParse(
+                              hargaController.text.replaceAll(RegExp(r'[^0-9]'), ''),
+                            ) ??
+                            0;
+
+                        if (nama.isEmpty || harga <= 0) return;
+
+                        // Setiap jasa manual otomatis menjadi Master Jasa.
+                        // Duplikat dicegah berdasarkan nama jasa + tipe kendaraan.
+                        final tipe = tipeKendaraanController.text.trim();
+                        final indexMaster = jasaDatabase.indexWhere(
+                          (e) =>
+                              e.nama.trim().toLowerCase() == nama.toLowerCase() &&
+                              e.tipeKendaraan.trim().toLowerCase() ==
+                                  tipe.toLowerCase(),
+                        );
+                        if (indexMaster >= 0) {
+                          jasaDatabase[indexMaster].harga = harga;
+                        } else {
+                          jasaDatabase.add(
+                            DatabaseItem(
+                              kode: '',
+                              nama: nama,
+                              harga: harga,
+                              tipeKendaraan: tipe,
                             ),
+                          );
+                        }
+                        await simpanDatabaseManual();
+                        if (!mounted || !dialogContext.mounted) return;
+
+                        setState(() {
+                          itemEstimasi.add(
+                            ItemEstimasi(
+                              id: DateTime.now().microsecondsSinceEpoch.toString(),
+                              kode: '',
+                              nama: nama,
+                              harga: harga,
+                              kategori: KategoriEstimasi.jasa,
+                              qty: 1,
+                            ),
+                          );
+                        });
+
+                        if (dialogContext.mounted) {
+                          Navigator.pop(dialogContext);
+                        }
+                      },
+                      child: const Text('Tambahkan'),
+                    ),
+                  ],
+                );
+              },
+            );
+          }
+
+          // ============================================================
+          // PENCARIAN
+          // ============================================================
+
+          void bukaPencarian(
+            String judul,
+            List<DatabaseItem> source,
+            KategoriEstimasi kategori,
+          ) {
+            showDialog(
+              context: context,
+              builder: (dialogContext) {
+                String keyword = '';
+
+                return StatefulBuilder(
+                  builder: (context, setDialogState) {
+                    List<DatabaseItem> hasil = [];
+
+                    if (keyword.trim().isNotEmpty) {
+                      final query = keyword.trim().toLowerCase();
+
+                      hasil = source
+                          .where((item) {
+                            return item.kode.toLowerCase().contains(query) ||
+                                item.nama.toLowerCase().contains(query) ||
+                                item.tipeKendaraan.toLowerCase().contains(query);
+                          })
+                          .take(50)
+                          .toList();
+                    }
+
+                    return Dialog(
+                      insetPadding: const EdgeInsets.all(16),
+                      child: SizedBox(
+                        width: MediaQuery.sizeOf(dialogContext).width < 720
+                            ? MediaQuery.sizeOf(dialogContext).width - 32
+                            : 680,
+                        height: MediaQuery.sizeOf(dialogContext).height < 700
+                            ? MediaQuery.sizeOf(dialogContext).height * 0.78
+                            : 650,
+                        child: Column(
+                          children: [
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.all(20),
+                              decoration: const BoxDecoration(
+                                color: biruUtama,
+                                borderRadius: BorderRadius.vertical(
+                                  top: Radius.circular(12),
+                                ),
+                              ),
+                              child: Text(
+                                judul,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 20,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.all(16),
+                              child: TextField(
+                                autofocus: true,
+                                decoration: InputDecoration(
+                                  prefixIcon: Icon(Icons.search),
+                                  labelText: kategori == KategoriEstimasi.sparePart
+                                      ? 'Cari kode, nama part, atau tipe kendaraan'
+                                      : 'Cari kode atau nama',
+                                  hintText: kategori == KategoriEstimasi.sparePart
+                                      ? 'Contoh: OIL FILTER, D15601, atau M804'
+                                      : 'Ketik kode atau nama item',
+                                ),
+                                onChanged: (value) {
+                                  setDialogState(() {
+                                    keyword = value;
+                                  });
+                                },
+                              ),
+                            ),
+                            Expanded(
+                              child: keyword.trim().isEmpty
+                                  ? const Center(
+                                      child: Text('Ketik kode atau nama untuk mencari'),
+                                    )
+                                  : hasil.isEmpty
+                                  ? const Center(child: Text('Data tidak ditemukan'))
+                                  : ListView.separated(
+                                      itemCount: hasil.length,
+                                      separatorBuilder: (_, __) =>
+                                          const Divider(height: 1),
+                                      itemBuilder: (context, index) {
+                                        final item = hasil[index];
+
+                                        return ListTile(
+                                          leading: CircleAvatar(
+                                            backgroundColor: biruMuda,
+                                            child: Icon(
+                                              kategori == KategoriEstimasi.sparePart
+                                                  ? Icons.settings
+                                                  : Icons.inventory_2,
+                                              color: biruUtama,
+                                            ),
+                                          ),
+                                          title: Text(
+                                            item.nama,
+                                            style: const TextStyle(
+                                              fontWeight: FontWeight.bold,
+                                            ),
+                                          ),
+                                          subtitle:
+                                              kategori == KategoriEstimasi.sparePart
+                                              ? Text(
+                                                  item.tipeKendaraan.isEmpty
+                                                      ? 'Kode: ${item.kode}'
+                                                      : 'Kode: ${item.kode}\n'
+                                                            'Tipe Kendaraan: ${item.tipeKendaraan}',
+                                                )
+                                              : Text('Kode: ${item.kode}'),
+                                          trailing: Text(
+                                            rupiah(item.harga.toDouble()),
+                                            style: const TextStyle(
+                                              color: biruUtama,
+                                              fontWeight: FontWeight.bold,
+                                            ),
+                                          ),
+                                          onTap: () {
+                                            tambahDatabaseItem(item, kategori);
+
+                                            Navigator.pop(dialogContext);
+                                          },
+                                        );
+                                      },
+                                    ),
                     ),
                   ],
                 ),
@@ -2467,6 +2468,7 @@ Terima kasih.
     bukaPencarian('Cari Jasa • $tipe', hasil, KategoriEstimasi.jasa);
   }
 
+  // Jangan ubah kunci ini pada update APK: berisi favorit pengguna lama.
   static const String _kunciFavorit = 'estimasi_favorit_v1';
   static const String _kunciDatabaseExcel = 'database_excel_import_v1';
   static const String _kunciNamaDatabaseExcel = 'database_excel_nama_v1';
@@ -2490,7 +2492,187 @@ Terima kasih.
 
   Future<void> _tulisFavorit(List<Map<String, dynamic>> data) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_kunciFavorit, jsonEncode(data));
+    final simpan = await prefs.setString(_kunciFavorit, jsonEncode(data));
+    if (!simpan) {
+      throw StateError('Penyimpanan favorit gagal.');
+    }
+  }
+
+  // Backup portable: data tetap menggunakan skema favorit lama.
+  static const String _formatBackupFavorit = 'eco_sa_favorit';
+
+  List<Map<String, dynamic>> _validasiDaftarFavorit(dynamic raw) {
+    if (raw is! List) {
+      throw const FormatException('Daftar favorit tidak valid.');
+    }
+    const kolomDiskon = [
+      'diskonAkhirJasaPersen',
+      'diskonAkhirSparePartPersen',
+      'diskonAkhirBahanPersen',
+      'diskonGrandPersen',
+    ];
+    final hasil = <Map<String, dynamic>>[];
+    for (final paket in raw) {
+      if (paket is! Map ||
+          paket['nama'] is! String ||
+          (paket['nama'] as String).trim().isEmpty ||
+          paket['items'] is! List ||
+          (paket['customer'] != null && paket['customer'] is! Map)) {
+        throw const FormatException('Ada paket favorit yang tidak valid.');
+      }
+      for (final kolom in kolomDiskon) {
+        if (paket[kolom] != null && paket[kolom] is! num) {
+          throw const FormatException('Nilai diskon paket tidak valid.');
+        }
+      }
+      for (final item in paket['items'] as List) {
+        if (item is! Map ||
+            !KategoriEstimasi.values.any((k) => k.name == item['kategori']) ||
+            item['nama'] is! String ||
+            (item['harga'] != null && item['harga'] is! num) ||
+            (item['qty'] != null && item['qty'] is! num) ||
+            (item['diskonPersen'] != null && item['diskonPersen'] is! num)) {
+          throw const FormatException('Ada item favorit yang tidak valid.');
+        }
+      }
+      hasil.add(Map<String, dynamic>.from(paket));
+    }
+    return hasil;
+  }
+
+  Future<List<Map<String, dynamic>>> _bacaFavoritUntukBackup() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    final raw = prefs.getString(_kunciFavorit);
+    if (raw == null || raw.trim().isEmpty) return [];
+    // Jangan anggap data rusak sebagai daftar kosong (dapat menimpa data lama).
+    return _validasiDaftarFavorit(jsonDecode(raw));
+  }
+
+  String _namaFavoritNormal(Map<String, dynamic> paket) =>
+      (paket['nama'] ?? '').toString().trim().toLowerCase();
+
+  Future<String?> _buatIsiBackupFavorit() async {
+    final favorit = await _bacaFavoritUntukBackup();
+    if (favorit.isEmpty) return null;
+    return const JsonEncoder.withIndent('  ').convert({
+      'format': _formatBackupFavorit,
+      'version': 1,
+      'createdAt': DateTime.now().toIso8601String(),
+      'count': favorit.length,
+      'favorites': favorit,
+    });
+  }
+
+  void _infoBackupFavorit(String pesan) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(pesan)),
+    );
+  }
+
+  Future<void> _exportFavorit() async {
+    try {
+      final isi = await _buatIsiBackupFavorit();
+      if (isi == null) {
+        _infoBackupFavorit('Belum ada favorit untuk dibackup.');
+        return;
+      }
+      // FilePicker versi yang dipakai project menulis bytes pada mobile/web.
+      // Untuk desktop native yang lama, gunakan salin JSON agar tidak mengaku
+      // membuat file yang sebenarnya baru dipilih lokasinya.
+      if (!kIsWeb &&
+          defaultTargetPlatform != TargetPlatform.android &&
+          defaultTargetPlatform != TargetPlatform.iOS) {
+        await Clipboard.setData(ClipboardData(text: isi));
+        _infoBackupFavorit(
+          'JSON tersalin. Tempel ke editor dan simpan sebagai backup_favorit.json.',
+        );
+        return;
+      }
+      final waktu = DateTime.now().toIso8601String()
+          .replaceAll(RegExp(r'[^0-9]'), '').substring(0, 14);
+      final nama = 'ECO_SA_Favorit_$waktu.json';
+      final lokasi = await FilePicker.platform.saveFile(
+        dialogTitle: 'Simpan Backup Favorit',
+        fileName: nama,
+        type: FileType.custom,
+        allowedExtensions: ['json'],
+        bytes: Uint8List.fromList(utf8.encode(isi)),
+      );
+      if (kIsWeb) {
+        // Browser tidak mengembalikan path lokal. Pengguna perlu memastikan
+        // file benar-benar muncul di Downloads.
+        _infoBackupFavorit('Periksa file $nama di folder Downloads.');
+      } else if (lokasi != null) {
+        _infoBackupFavorit('Backup favorit disimpan. Simpan file JSON dengan aman.');
+      }
+    } catch (e) {
+      _infoBackupFavorit('Backup gagal: $e');
+    }
+  }
+
+  Future<List<Map<String, dynamic>>?> _importFavorit() async {
+    try {
+      final hasil = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['json'],
+        allowMultiple: false,
+        withData: true,
+      );
+      if (hasil == null || hasil.files.isEmpty) return null;
+      final bytes = hasil.files.single.bytes;
+      if (bytes == null || bytes.isEmpty) {
+        throw const FormatException('File backup kosong atau tidak dapat dibaca.');
+      }
+      final decoded = jsonDecode(utf8.decode(bytes));
+      // Juga menerima data JSON daftar favorit versi lama.
+      dynamic daftar = decoded;
+      if (decoded is Map) {
+        if (decoded['format'] != _formatBackupFavorit || decoded['version'] != 1) {
+          throw const FormatException('Format atau versi backup tidak didukung.');
+        }
+        daftar = decoded['favorites'];
+      }
+      final masuk = _validasiDaftarFavorit(daftar);
+      final lama = await _bacaFavoritUntukBackup();
+      final gabungan = [...lama];
+      final namaLama = lama.map(_namaFavoritNormal).toSet();
+      final idLama = lama.map((e) => (e['id'] ?? '').toString())
+          .where((id) => id.isNotEmpty).toSet();
+      var tambah = 0;
+      var lewati = 0;
+
+      for (final paket in masuk) {
+        final nama = _namaFavoritNormal(paket);
+        final id = (paket['id'] ?? '').toString();
+        // Lindungi versi lokal: paket dengan nama/ID sama tidak ditimpa.
+        if (namaLama.contains(nama) || (id.isNotEmpty && idLama.contains(id))) {
+          lewati++;
+          continue;
+        }
+        final salinan = Map<String, dynamic>.from(paket);
+        if (id.isEmpty) {
+          salinan['id'] = 'restore_${DateTime.now().microsecondsSinceEpoch}_$tambah';
+        }
+        gabungan.add(salinan);
+        namaLama.add(nama);
+        idLama.add(salinan['id'].toString());
+        tambah++;
+      }
+
+      if (tambah > 0) {
+        await _tulisFavorit(gabungan);
+      }
+      _infoBackupFavorit(
+        'Restore selesai: $tambah paket ditambah, $lewati duplikat dilewati. '
+        'Favorit lama tetap tersimpan.',
+      );
+      return gabungan;
+    } catch (e) {
+      _infoBackupFavorit('Restore gagal: $e');
+      return null;
+    }
   }
 
   Map<String, dynamic> _itemKeJson(ItemEstimasi item) {
@@ -2607,7 +2789,12 @@ Terima kasih.
       favorit.add(dataBaru);
     }
 
-    await _tulisFavorit(favorit);
+    try {
+      await _tulisFavorit(favorit);
+    } catch (e) {
+      _infoBackupFavorit('Favorit gagal disimpan: $e');
+      return;
+    }
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text('Favorit "$namaFavorit" berhasil disimpan')),
@@ -2711,108 +2898,210 @@ Terima kasih.
   }
 
   Future<void> bukaEstimasiFavorit() async {
-    var favorit = await _bacaFavorit();
+    final favorit = await _bacaFavorit();
+    var pencarian = '';
+    var prosesBackup = false;
     if (!mounted) return;
-
-    if (favorit.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Belum ada estimasi favorit')),
-      );
-      return;
-    }
 
     await showDialog<void>(
       context: context,
+      barrierDismissible: false,
       builder: (dialogContext) {
         return StatefulBuilder(
-          builder: (context, setDialogState) => AlertDialog(
-            title: const Row(
-              children: [
-                Icon(Icons.star, color: Colors.amber),
-                SizedBox(width: 8),
-                Text('Estimasi Favorit'),
-              ],
-            ),
-            content: SizedBox(
-              width: 620,
-              height: 460,
-              child: favorit.isEmpty
-                  ? const Center(child: Text('Belum ada estimasi favorit'))
-                  : ListView.separated(
-                      itemCount: favorit.length,
-                      separatorBuilder: (_, __) => const Divider(height: 1),
-                      itemBuilder: (context, index) {
-                        final data = favorit[index];
-                        final items = data['items'] is List
-                            ? data['items'] as List
-                            : const [];
-                        return ListTile(
-                          leading: const CircleAvatar(
-                            backgroundColor: biruMuda,
-                            child: Icon(Icons.star_outline, color: biruUtama),
-                          ),
-                          title: Text(
-                            (data['nama'] ?? 'Tanpa nama').toString(),
-                            style: const TextStyle(fontWeight: FontWeight.bold),
-                          ),
-                          subtitle: Text('${items.length} item'),
-                          onTap: () {
-                            _terapkanFavorit(data);
-                            Navigator.pop(dialogContext);
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                  'Favorit "${data['nama']}" dimuat • harga part/bahan memakai database aktif',
-                                ),
-                              ),
-                            );
-                          },
-                          trailing: IconButton(
-                            tooltip: 'Hapus favorit',
-                            icon: const Icon(
-                              Icons.delete_outline,
-                              color: Colors.red,
+          builder: (context, setDialogState) {
+            final kata = pencarian.trim().toLowerCase();
+            final hasil = favorit.where((data) {
+              final nama = (data['nama'] ?? '').toString();
+              final customer = data['customer'];
+              final tipe = customer is Map
+                  ? (customer['tipeKendaraan'] ?? '').toString()
+                  : '';
+              final items = data['items'];
+              final tipeItem = items is List
+                  ? items.whereType<Map>().map((e) =>
+                      (e['tipeKendaraan'] ?? '').toString()).join(' ')
+                  : '';
+              final teks = '$nama $tipe $tipeItem'.toLowerCase();
+              return kata.isEmpty ||
+                  kata.split(RegExp(r'\s+')).every((k) => teks.contains(k));
+            }).toList();
+            return PopScope(
+              canPop: !prosesBackup,
+              child: AlertDialog(
+              title: const Row(
+                children: [
+                  Icon(Icons.star, color: Colors.amber),
+                  SizedBox(width: 8),
+                  Text('Estimasi Favorit'),
+                ],
+              ),
+              content: SizedBox(
+                width: 620,
+                height: 460,
+                child: Column(
+                  children: [
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      alignment: WrapAlignment.center,
+                      children: [
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.download_outlined),
+                          label: const Text('Backup Favorit'),
+                          onPressed: prosesBackup || favorit.isEmpty
+                              ? null
+                              : () async {
+                                  setDialogState(() => prosesBackup = true);
+                                  try {
+                                    await _exportFavorit();
+                                  } finally {
+                                    if (dialogContext.mounted) {
+                                      setDialogState(() => prosesBackup = false);
+                                    }
+                                  }
+                                },
+                        ),
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.upload_file),
+                          label: const Text('Restore Favorit'),
+                          onPressed: prosesBackup
+                              ? null
+                              : () async {
+                                  setDialogState(() => prosesBackup = true);
+                                  try {
+                                    final baru = await _importFavorit();
+                                    if (baru != null && dialogContext.mounted) {
+                                      setDialogState(() {
+                                        favorit
+                                          ..clear()
+                                          ..addAll(baru);
+                                      });
+                                    }
+                                  } finally {
+                                    if (dialogContext.mounted) {
+                                      setDialogState(() => prosesBackup = false);
+                                    }
+                                  }
+                                },
+                        ),
+                      ],
+                    ),
+                    if (prosesBackup)
+                      const LinearProgressIndicator(),
+                    const SizedBox(height: 8),
+                    TextField(
+                      decoration: const InputDecoration(
+                        labelText: 'Cari favorit',
+                        hintText: 'Nama paket atau tipe kendaraan',
+                        prefixIcon: Icon(Icons.search),
+                      ),
+                      onChanged: (value) =>
+                          setDialogState(() => pencarian = value),
+                    ),
+                    const SizedBox(height: 8),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text('${hasil.length} dari ${favorit.length} favorit'),
+                    ),
+                    const SizedBox(height: 4),
+                    Expanded(
+                      child: favorit.isEmpty
+                          ? const Center(child: Text('Belum ada favorit. Pilih Restore Favorit untuk mengembalikan backup.'))
+                          : hasil.isEmpty
+                              ? const Center(child: Text('Favorit tidak ditemukan'))
+                              : ListView.separated(
+                        itemCount: hasil.length,
+                        separatorBuilder: (_, __) => const Divider(height: 1),
+                        itemBuilder: (context, index) {
+                          final data = hasil[index];
+                          final items = data['items'] is List
+                              ? data['items'] as List
+                              : const [];
+                          return ListTile(
+                            leading: const CircleAvatar(
+                              backgroundColor: biruMuda,
+                              child: Icon(Icons.star_outline, color: biruUtama),
                             ),
-                            onPressed: () async {
-                              final hapus = await showDialog<bool>(
-                                context: dialogContext,
-                                builder: (confirmContext) => AlertDialog(
-                                  title: const Text('Hapus Favorit?'),
+                            title: Text(
+                              (data['nama'] ?? 'Tanpa nama').toString(),
+                              style: const TextStyle(fontWeight: FontWeight.bold),
+                            ),
+                            subtitle: Text('${items.length} item'),
+                            onTap: prosesBackup ? null : () {
+                              _terapkanFavorit(data);
+                              final messenger = ScaffoldMessenger.of(this.context);
+                              Navigator.pop(dialogContext);
+                              messenger.showSnackBar(
+                                SnackBar(
                                   content: Text(
-                                    'Hapus "${data['nama']}" dari favorit?',
+                                    'Favorit "${data['nama']}" dimuat • harga part/bahan memakai database aktif',
                                   ),
-                                  actions: [
-                                    TextButton(
-                                      onPressed: () =>
-                                          Navigator.pop(confirmContext, false),
-                                      child: const Text('Batal'),
-                                    ),
-                                    FilledButton(
-                                      onPressed: () =>
-                                          Navigator.pop(confirmContext, true),
-                                      child: const Text('Hapus'),
-                                    ),
-                                  ],
                                 ),
                               );
-
-                              if (hapus != true) return;
-                              favorit.removeAt(index);
-                              await _tulisFavorit(favorit);
-                              setDialogState(() {});
                             },
-                          ),
-                        );
-                      },
+                            trailing: IconButton(
+                              tooltip: 'Hapus favorit',
+                              icon: const Icon(
+                                Icons.delete_outline,
+                                color: Colors.red,
+                              ),
+                              onPressed: prosesBackup ? null : () async {
+                                final hapus = await showDialog<bool>(
+                                  context: dialogContext,
+                                  builder: (confirmContext) => AlertDialog(
+                                    title: const Text('Hapus Favorit?'),
+                                    content: Text(
+                                      'Hapus "${data['nama']}" dari favorit?',
+                                    ),
+                                    actions: [
+                                      TextButton(
+                                        onPressed: () =>
+                                            Navigator.pop(confirmContext, false),
+                                        child: const Text('Batal'),
+                                      ),
+                                      FilledButton(
+                                        onPressed: () =>
+                                            Navigator.pop(confirmContext, true),
+                                        child: const Text('Hapus'),
+                                      ),
+                                    ],
+                                  ),
+                                );
+
+                                if (hapus != true || !dialogContext.mounted) return;
+                                final sisa = favorit
+                                    .where((e) => !identical(e, data))
+                                    .toList();
+                                try {
+                                  await _tulisFavorit(sisa);
+                                } catch (e) {
+                                  _infoBackupFavorit('Favorit gagal dihapus: $e');
+                                  return;
+                                }
+                                if (!dialogContext.mounted) return;
+                                setDialogState(() {
+                                  favorit
+                                    ..clear()
+                                    ..addAll(sisa);
+                                });
+                              },
+                            ),
+                          );
+                        },
+                      ),
                     ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(dialogContext),
-                child: const Text('Tutup'),
+                  ],
+                ),
               ),
-            ],
-          ),
+              actions: [
+                TextButton(
+                  onPressed: prosesBackup ? null : () => Navigator.pop(dialogContext),
+                  child: const Text('Tutup'),
+                ),
+              ],
+              ),
+            );
+          },
         );
       },
     );
@@ -2901,12 +3190,43 @@ Terima kasih.
     );
   }
 
+  Future<bool?> _pilihNomorPartPdf(BuildContext dialogContext) async {
+    var tampilkan = false;
+    return showDialog<bool>(
+      context: dialogContext,
+      builder: (dc) => StatefulBuilder(
+        builder: (context, setD) => AlertDialog(
+          title: const Text('Pengaturan PDF'),
+          content: CheckboxListTile(
+            contentPadding: EdgeInsets.zero,
+            controlAffinity: ListTileControlAffinity.leading,
+            title: const Text('Tampilkan nomor part'),
+            subtitle: const Text('Nomor part suku cadang dan kode bahan.'),
+            value: tampilkan,
+            onChanged: (value) => setD(() => tampilkan = value ?? false),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dc),
+              child: const Text('Batal'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dc, tampilkan),
+              child: const Text('Buat PDF'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   pw.Widget _pdfKategori({
     required String judul,
     required String uraianHeader,
     required List<ItemEstimasi> items,
     required double total,
     required double diskonAkhirPersen,
+    bool tampilkanNomorPart = false,
   }) {
     final rows = <pw.TableRow>[];
     rows.add(
@@ -2914,6 +3234,8 @@ Terima kasih.
         decoration: const pw.BoxDecoration(color: PdfColors.grey300),
         children: [
           _pdfCell('No', bold: true, center: true),
+          if (tampilkanNomorPart)
+            _pdfCell('No. Part', bold: true),
           _pdfCell(uraianHeader, bold: true),
           _pdfCell('Qty', bold: true, center: true),
           _pdfCell('Harga', bold: true),
@@ -2928,6 +3250,8 @@ Terima kasih.
         pw.TableRow(
           children: [
             _pdfCell('${i + 1}', center: true),
+            if (tampilkanNomorPart)
+              _pdfCell(item.kode.trim().isEmpty ? '-' : item.kode.trim()),
             _pdfCell(item.nama),
             _pdfCell(formatQty(item.qty), center: true),
             _pdfCell(_formatIdrPdf(item.harga.toDouble())),
@@ -2940,6 +3264,7 @@ Terima kasih.
           pw.TableRow(
             children: [
               _pdfCell(''),
+              if (tampilkanNomorPart) _pdfCell(''),
               _pdfCell(
                 'Diskon item ${formatQty(item.diskonPersen)}%',
                 italic: true,
@@ -2958,6 +3283,7 @@ Terima kasih.
         pw.TableRow(
           children: [
             _pdfCell('1', center: true),
+            if (tampilkanNomorPart) _pdfCell('-'),
             _pdfCell('-'),
             _pdfCell('-', center: true),
             _pdfCell('IDR -'),
@@ -2972,6 +3298,7 @@ Terima kasih.
         pw.TableRow(
           children: [
             _pdfCell(''),
+            if (tampilkanNomorPart) _pdfCell(''),
             _pdfCell(
               'Diskon Akhir ${formatQty(diskonAkhirPersen)}%',
               bold: true,
@@ -2989,6 +3316,7 @@ Terima kasih.
         decoration: const pw.BoxDecoration(color: PdfColors.grey300),
         children: [
           _pdfCell('', bold: true),
+          if (tampilkanNomorPart) _pdfCell('', bold: true),
           _pdfCell('Total $judul', bold: true),
           _pdfCell('', bold: true),
           _pdfCell('', bold: true),
@@ -3014,13 +3342,22 @@ Terima kasih.
         ),
         pw.Table(
           border: pw.TableBorder.all(width: 0.45),
-          columnWidths: const {
-            0: pw.FixedColumnWidth(25),
-            1: pw.FlexColumnWidth(5.2),
-            2: pw.FixedColumnWidth(36),
-            3: pw.FlexColumnWidth(1.8),
-            4: pw.FlexColumnWidth(1.8),
-          },
+          columnWidths: tampilkanNomorPart
+              ? const {
+                  0: pw.FixedColumnWidth(25),
+                  1: pw.FixedColumnWidth(88),
+                  2: pw.FlexColumnWidth(5.2),
+                  3: pw.FixedColumnWidth(36),
+                  4: pw.FlexColumnWidth(1.8),
+                  5: pw.FlexColumnWidth(1.8),
+                }
+              : const {
+                  0: pw.FixedColumnWidth(25),
+                  1: pw.FlexColumnWidth(5.2),
+                  2: pw.FixedColumnWidth(36),
+                  3: pw.FlexColumnWidth(1.8),
+                  4: pw.FlexColumnWidth(1.8),
+                },
           children: rows,
         ),
       ],
@@ -3056,6 +3393,9 @@ Terima kasih.
       );
       return;
     }
+
+    final tampilkanNomorPart = await _pilihNomorPartPdf(context);
+    if (!mounted || tampilkanNomorPart == null) return;
 
     try {
       final pdf = pw.Document();
@@ -3131,6 +3471,7 @@ Terima kasih.
               items: daftarSparePart,
               total: totalSparePart,
               diskonAkhirPersen: diskonAkhirSparePartPersen,
+              tampilkanNomorPart: tampilkanNomorPart,
             ),
             pw.SizedBox(height: 6),
             _pdfKategori(
@@ -3139,6 +3480,7 @@ Terima kasih.
               items: daftarBahan,
               total: totalBahan,
               diskonAkhirPersen: diskonAkhirBahanPersen,
+              tampilkanNomorPart: tampilkanNomorPart,
             ),
             pw.SizedBox(height: 7),
             if (tampilkanDiskon && diskonGrandPersen > 0)
@@ -4233,8 +4575,9 @@ Terima kasih.
 
   Future<void> _buatPdfTemuan(
     Map<String, dynamic> order,
-    List<Map<String, dynamic>> findings,
-  ) async {
+    List<Map<String, dynamic>> findings, {
+    required bool tampilkanNomorPart,
+  }) async {
     if (findings.isEmpty) return;
 
     try {
@@ -4371,6 +4714,7 @@ Terima kasih.
               items: partPdf,
               total: totalPartPdf,
               tampilkanDiskonPdf: tampilkanDiskonPdf,
+              tampilkanNomorPart: tampilkanNomorPart,
             ),
             pw.SizedBox(height: 6),
             _pdfKategoriTemuan(
@@ -4379,6 +4723,7 @@ Terima kasih.
               items: bahanPdf,
               total: totalBahanPdf,
               tampilkanDiskonPdf: tampilkanDiskonPdf,
+              tampilkanNomorPart: tampilkanNomorPart,
             ),
             pw.SizedBox(height: 7),
             pw.Container(
@@ -4547,12 +4892,15 @@ Terima kasih.
     required List<ItemEstimasi> items,
     required double total,
     required bool tampilkanDiskonPdf,
+    bool tampilkanNomorPart = false,
   }) {
     final rows = <pw.TableRow>[
       pw.TableRow(
         decoration: const pw.BoxDecoration(color: PdfColors.grey300),
         children: [
           _pdfCell('No', bold: true, center: true),
+          if (tampilkanNomorPart)
+            _pdfCell('No. Part', bold: true),
           _pdfCell(uraianHeader, bold: true),
           _pdfCell('Qty', bold: true, center: true),
           _pdfCell('Harga', bold: true),
@@ -4566,6 +4914,8 @@ Terima kasih.
         pw.TableRow(
           children: [
             _pdfCell('${i + 1}', center: true),
+            if (tampilkanNomorPart)
+              _pdfCell(item.kode.trim().isEmpty ? '-' : item.kode.trim()),
             _pdfCell(item.nama),
             _pdfCell(formatQty(item.qty), center: true),
             _pdfCell(_formatIdrPdf(item.harga.toDouble())),
@@ -4578,6 +4928,7 @@ Terima kasih.
           pw.TableRow(
             children: [
               _pdfCell(''),
+              if (tampilkanNomorPart) _pdfCell(''),
               _pdfCell(
                 'Diskon item ${formatQty(item.diskonPersen)}%',
                 italic: true,
@@ -4595,6 +4946,7 @@ Terima kasih.
         pw.TableRow(
           children: [
             _pdfCell('1', center: true),
+            if (tampilkanNomorPart) _pdfCell('-'),
             _pdfCell('-'),
             _pdfCell('-', center: true),
             _pdfCell('IDR -'),
@@ -4608,6 +4960,7 @@ Terima kasih.
         decoration: const pw.BoxDecoration(color: PdfColors.grey300),
         children: [
           _pdfCell('', bold: true),
+          if (tampilkanNomorPart) _pdfCell('', bold: true),
           _pdfCell('Total $judul', bold: true),
           _pdfCell('', bold: true),
           _pdfCell('', bold: true),
@@ -4632,13 +4985,22 @@ Terima kasih.
         ),
         pw.Table(
           border: pw.TableBorder.all(width: 0.45),
-          columnWidths: const {
-            0: pw.FixedColumnWidth(25),
-            1: pw.FlexColumnWidth(5.2),
-            2: pw.FixedColumnWidth(36),
-            3: pw.FlexColumnWidth(1.8),
-            4: pw.FlexColumnWidth(1.8),
-          },
+          columnWidths: tampilkanNomorPart
+              ? const {
+                  0: pw.FixedColumnWidth(25),
+                  1: pw.FixedColumnWidth(88),
+                  2: pw.FlexColumnWidth(5.2),
+                  3: pw.FixedColumnWidth(36),
+                  4: pw.FlexColumnWidth(1.8),
+                  5: pw.FlexColumnWidth(1.8),
+                }
+              : const {
+                  0: pw.FixedColumnWidth(25),
+                  1: pw.FlexColumnWidth(5.2),
+                  2: pw.FixedColumnWidth(36),
+                  3: pw.FlexColumnWidth(1.8),
+                  4: pw.FlexColumnWidth(1.8),
+                },
           children: rows,
         ),
       ],
@@ -5124,8 +5486,16 @@ Terima kasih.
                     final selected = [
                       for (final i in dipilih.toList()..sort()) temuan[i],
                     ];
+                    final tampilkanNomorPart = await _pilihNomorPartPdf(dc);
+                    if (!mounted || !dc.mounted || tampilkanNomorPart == null) {
+                      return;
+                    }
                     Navigator.pop(dc);
-                    await _buatPdfTemuan(data, selected);
+                    await _buatPdfTemuan(
+                      data,
+                      selected,
+                      tampilkanNomorPart: tampilkanNomorPart,
+                    );
                   },
             icon: const Icon(Icons.picture_as_pdf_outlined),
             label: Text('Kirim PDF WA (${dipilih.length})'),
