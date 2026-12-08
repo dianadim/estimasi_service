@@ -37,12 +37,14 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
-  FirebaseMessaging.onBackgroundMessage(_firebaseMessagingBackgroundHandler);
+  if (!kIsWeb) {
+    FirebaseMessaging.onBackgroundMessage(_firebaseMessagingBackgroundHandler);
 
-  const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
-  await _localNotifications.initialize(
-    settings: const InitializationSettings(android: androidInit),
-  );
+    const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
+    await _localNotifications.initialize(
+      settings: const InitializationSettings(android: androidInit),
+    );
+  }
 
   // URL project dibuat eksplisit agar APK tetap memiliki host Supabase
   // meskipun build tidak memakai --dart-define SUPABASE_URL.
@@ -349,6 +351,14 @@ Terima kasih.
   }
 
   Future<void> _muatAwal() async {
+    if (kIsWeb) {
+      // Browser tidak memakai SQLite native. Tampilkan master Excel lokal
+      // terlebih dahulu; aktivitas ECO Cloud tidak menahan status loading.
+      await loadExcel();
+      if (!mounted) return;
+      unawaited(_muatLayananWeb());
+      return;
+    }
     await _bukaMasterDb();
     await loadDatabaseManual();
     await _muatTemplateWaTemuan();
@@ -381,6 +391,40 @@ Terima kasih.
         if (mounted) unawaited(_sinkronMasterCloud());
       });
     }
+  }
+
+  Future<void> _muatLayananWeb() async {
+    // Pisahkan kegagalan layanan tambahan dari database estimasi lokal.
+    Future<void> jalankan(Future<void> Function() aksi) async {
+      if (!mounted) return;
+      try {
+        await aksi();
+      } catch (e) {
+        debugPrint('LAYANAN ECO WEB: $e');
+      }
+    }
+
+    await jalankan(loadDatabaseManual);
+    await jalankan(_muatTemplateWaTemuan);
+    await jalankan(loadPengaturanSpreadsheet);
+    await jalankan(_muatSaAktif);
+    await jalankan(_loadEcoEstimasi);
+    if (!mounted) return;
+    try {
+      _dengarkanTemuanRealtime();
+    } catch (e) {
+      debugPrint('REALTIME TEMUAN WEB: $e');
+    }
+    try {
+      _dengarkanPesananPartRealtime();
+    } catch (e) {
+      debugPrint('REALTIME PESANAN WEB: $e');
+    }
+    // Kedua layanan tetap berjalan, tanpa menunggu satu sama lain.
+    await Future.wait([
+      jalankan(_sinkronTemuanCloud),
+      jalankan(_muatPesananPart),
+    ]);
   }
 
   Future<void> _bukaMasterDb() async {
@@ -429,9 +473,21 @@ Terima kasih.
     KategoriEstimasi kategori,
     String keyword,
   ) async {
-    final db = _masterDb;
     final q = keyword.trim();
-    if (db == null || q.isEmpty) return [];
+    if (q.isEmpty) return [];
+    if (kIsWeb) {
+      final kata = q.toLowerCase();
+      final sumber = kategori == KategoriEstimasi.sparePart
+          ? spareParts
+          : bahan;
+      return sumber.where((item) {
+        return item.kode.toLowerCase().contains(kata) ||
+            item.nama.toLowerCase().contains(kata) ||
+            item.tipeKendaraan.toLowerCase().contains(kata);
+      }).take(50).toList();
+    }
+    final db = _masterDb;
+    if (db == null) return [];
     final like = '%$q%';
 
     if (kategori == KategoriEstimasi.sparePart) {
@@ -665,7 +721,7 @@ Terima kasih.
             bool paksa = false,
             bool tampilkanPesan = false,
           }) async {
-            if (_sinkronMasterBerjalan || !_masterLokalSiap) return;
+            if (kIsWeb || _sinkronMasterBerjalan || !_masterLokalSiap) return;
             _sinkronMasterBerjalan = true;
 
             if (mounted && tampilkanPesan) {
@@ -1202,24 +1258,110 @@ Terima kasih.
           // DATABASE EXCEL
           // ============================================================
 
+          // Perubahan master di web disimpan sebagai delta kecil, bukan
+          // menggandakan seluruh Excel ke browser storage.
+          static const String _kunciDeltaMasterWeb = 'eco_master_web_delta_v1';
+
+          List<DatabaseItem> _daftarMasterWeb(int tab) =>
+              tab == 1 ? spareParts : bahan;
+
+          String _idMasterWeb(int tab, DatabaseItem item) =>
+              jsonEncode([tab, item.kode.trim(), tab == 1 ? item.tipeKendaraan.trim() : '']);
+
+          Map<String, dynamic> _bacaDeltaMasterWeb(SharedPreferences prefs) {
+            final raw = prefs.getString(_kunciDeltaMasterWeb);
+            if (raw == null || raw.isEmpty) return <String, dynamic>{};
+            final data = jsonDecode(raw);
+            if (data is! Map) throw const FormatException('Delta master tidak valid');
+            return Map<String, dynamic>.from(data);
+          }
+
+          void _terapkanDeltaMasterWeb(SharedPreferences prefs) {
+            final delta = _bacaDeltaMasterWeb(prefs);
+            for (final entry in delta.entries) {
+              final id = jsonDecode(entry.key);
+              if (id is! List || id.length != 3 || (id[0] != 1 && id[0] != 2)) {
+                continue;
+              }
+              final tab = id[0] as int;
+              final daftar = _daftarMasterWeb(tab);
+              daftar.removeWhere((e) => _idMasterWeb(tab, e) == entry.key);
+              final nilai = entry.value;
+              if (nilai is Map) {
+                daftar.add(_dbDariJson(Map<String, dynamic>.from(nilai)));
+              }
+            }
+          }
+
+          Future<void> _catatDeltaMasterWeb(
+            int tab,
+            DatabaseItem? lama,
+            DatabaseItem? baru,
+          ) async {
+            final prefs = await SharedPreferences.getInstance();
+            final delta = _bacaDeltaMasterWeb(prefs);
+            if (lama != null) delta[_idMasterWeb(tab, lama)] = null;
+            if (baru != null) delta[_idMasterWeb(tab, baru)] = _dbKeJson(baru);
+            if (!await prefs.setString(_kunciDeltaMasterWeb, jsonEncode(delta))) {
+              throw StateError('Perubahan master web gagal disimpan.');
+            }
+            final daftar = _daftarMasterWeb(tab);
+            if (lama != null) {
+              final id = _idMasterWeb(tab, lama);
+              daftar.removeWhere((e) => _idMasterWeb(tab, e) == id);
+            }
+            if (baru != null) {
+              final id = _idMasterWeb(tab, baru);
+              daftar.removeWhere((e) => _idMasterWeb(tab, e) == id);
+              daftar.add(baru);
+            }
+            if (mounted) {
+              setState(() {
+                statusExcel = 'Master Excel lokal • ${spareParts.length} Spare Part • ${bahan.length} Bahan';
+              });
+            }
+          }
+
           Future<void> loadExcel() async {
             try {
-              final prefs = await SharedPreferences.getInstance();
-              final tersimpan = prefs.getString(_kunciDatabaseExcel);
-              final namaFile = prefs.getString(_kunciNamaDatabaseExcel);
-
-              Uint8List bytes;
-              String sumber;
-              if (tersimpan != null && tersimpan.isNotEmpty) {
-                bytes = Uint8List.fromList(base64Decode(tersimpan));
-                sumber = namaFile ?? 'Database import';
-              } else {
-                final data = await rootBundle.load('assets/project_estimasi.xlsx');
-                bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
-                sumber = 'Database bawaan';
+              SharedPreferences? prefs;
+              try {
+                prefs = await SharedPreferences.getInstance();
+              } catch (e) {
+                debugPrint('PENYIMPANAN EXCEL LOKAL: $e');
               }
 
-              _terapkanExcelBytes(bytes);
+              var sumber = 'Database Excel bawaan';
+              var berhasilImport = false;
+              final tersimpan = prefs?.getString(_kunciDatabaseExcel);
+
+              if (tersimpan != null && tersimpan.isNotEmpty) {
+                try {
+                  _terapkanExcelBytes(Uint8List.fromList(base64Decode(tersimpan)));
+                  sumber = prefs?.getString(_kunciNamaDatabaseExcel) ?? 'Database import';
+                  berhasilImport = true;
+                } catch (e) {
+                  debugPrint('EXCEL IMPORT TIDAK TERBACA: $e');
+                }
+              }
+
+              if (!berhasilImport) {
+                final data = await rootBundle.load('assets/project_estimasi.xlsx');
+                final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+                _terapkanExcelBytes(bytes);
+                if (tersimpan != null && tersimpan.isNotEmpty) {
+                  sumber = 'Database Excel bawaan (import tidak terbaca)';
+                }
+              }
+
+              if (kIsWeb && prefs != null) {
+                try {
+                  _terapkanDeltaMasterWeb(prefs);
+                } catch (e) {
+                  debugPrint('DELTA MASTER WEB: $e');
+                }
+              }
+
               if (!mounted) return;
               setState(() {
                 loadingExcel = false;
@@ -1231,7 +1373,7 @@ Terima kasih.
               if (!mounted) return;
               setState(() {
                 loadingExcel = false;
-                statusExcel = 'Gagal membaca database Excel';
+                statusExcel = 'Gagal membaca assets/project_estimasi.xlsx • periksa assets atau Import Excel';
               });
             }
           }
@@ -1242,14 +1384,26 @@ Terima kasih.
                 cariSheet(excel, 'BAHAN') == null) {
               throw const FormatException('Sheet SPARE PART dan BAHAN wajib tersedia');
             }
-            spareParts.clear();
-            bahan.clear();
-            bacaSparePart(excel);
-            bacaBahan(excel);
-            if (spareParts.isEmpty || bahan.isEmpty) {
-              throw const FormatException(
-                'Data SPARE PART atau BAHAN kosong/tidak sesuai format',
-              );
+            final spareSebelum = List<DatabaseItem>.of(spareParts);
+            final bahanSebelum = List<DatabaseItem>.of(bahan);
+            try {
+              spareParts.clear();
+              bahan.clear();
+              bacaSparePart(excel);
+              bacaBahan(excel);
+              if (spareParts.isEmpty || bahan.isEmpty) {
+                throw const FormatException(
+                  'Data SPARE PART atau BAHAN kosong/tidak sesuai format',
+                );
+              }
+            } catch (_) {
+              spareParts
+                ..clear()
+                ..addAll(spareSebelum);
+              bahan
+                ..clear()
+                ..addAll(bahanSebelum);
+              rethrow;
             }
           }
 
@@ -1321,8 +1475,11 @@ Terima kasih.
               if (setuju != true) return;
 
               final prefs = await SharedPreferences.getInstance();
-              await prefs.setString(_kunciDatabaseExcel, base64Encode(bytes));
+              if (!await prefs.setString(_kunciDatabaseExcel, base64Encode(bytes))) {
+                throw StateError('Penyimpanan lokal tidak cukup untuk file Excel.');
+              }
               await prefs.setString(_kunciNamaDatabaseExcel, file.name);
+              if (kIsWeb) await prefs.remove(_kunciDeltaMasterWeb);
               _terapkanExcelBytes(bytes);
               if (!mounted) return;
               setState(() {
@@ -2002,6 +2159,14 @@ Terima kasih.
         .where((e) => e.isNotEmpty)
         .toSet()
         .toList();
+    // Browser baru belum tentu punya database jasa manual. Ambil tipe
+    // kendaraan dari master Excel agar pilihan kendaraan tetap tersedia.
+    if (kIsWeb && tipe.isEmpty) {
+      tipe.addAll(spareParts
+          .map((e) => e.tipeKendaraan.trim())
+          .where((e) => e.isNotEmpty)
+          .toSet());
+    }
     tipe.sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
     return tipe;
   }
@@ -2091,7 +2256,11 @@ Terima kasih.
 
               Future<void> edit() async {
                 await _formDatabaseItem(tab, e);
-                setD(() {});
+                if (kIsWeb && tab != 0 && cari.trim().isNotEmpty) {
+                  final kategori = tab == 1 ? KategoriEstimasi.sparePart : KategoriEstimasi.bahan;
+                  hasilMaster = await _cariMasterLokal(kategori, cari);
+                }
+                if (dialogContext.mounted) setD(() {});
               }
 
               Future<void> hapus() async {
@@ -2099,15 +2268,21 @@ Terima kasih.
                   if (tab == 1 || tab == 2) {
                     await _hapusItemMasterCloud(tab, e);
                   }
-                  sumber.remove(e);
-                  if (tab == 0) {
-                    await simpanDatabaseManual();
+                  if (kIsWeb && tab != 0) {
+                    await _catatDeltaMasterWeb(tab, e, null);
+                    hasilMaster.removeWhere((item) =>
+                        _idMasterWeb(tab, item) == _idMasterWeb(tab, e));
                   } else {
-                    await _simpanCacheMasterSaatIni();
-                    unawaited(_sinkronMasterCloud());
+                    sumber.remove(e);
+                    if (tab == 0) {
+                      await simpanDatabaseManual();
+                    } else {
+                      await _simpanCacheMasterSaatIni();
+                      unawaited(_sinkronMasterCloud());
+                    }
                   }
-                  setState(() {});
-                  setD(() {});
+                  if (mounted) setState(() {});
+                  if (dialogContext.mounted) setD(() {});
                 } catch (err) {
                   if (!context.mounted) return;
                   ScaffoldMessenger.of(context).showSnackBar(
@@ -2279,7 +2454,11 @@ Terima kasih.
                       child: FilledButton.icon(
                         onPressed: () async {
                           await _formDatabaseItem(tab, null);
-                          setD(() {});
+                          if (kIsWeb && tab != 0 && cari.trim().isNotEmpty) {
+                            final kategori = tab == 1 ? KategoriEstimasi.sparePart : KategoriEstimasi.bahan;
+                            hasilMaster = await _cariMasterLokal(kategori, cari);
+                          }
+                          if (dialogContext.mounted) setD(() {});
                         },
                         icon: const Icon(Icons.add),
                         label: Text(tab == 0 ? 'Tambah Jasa' : 'Tambah Item'),
@@ -2415,21 +2594,25 @@ Terima kasih.
                   await _simpanItemMasterCloud(tab, item, baru);
                 }
                 if (!mounted) return;
-                setState(() {
-                  if (item == null) {
-                    sumber.add(baru);
-                  } else {
-                    item.kode = baru.kode;
-                    item.nama = baru.nama;
-                    item.harga = baru.harga;
-                    item.tipeKendaraan = baru.tipeKendaraan;
-                  }
-                });
-                if (tab == 0) {
-                  await simpanDatabaseManual();
+                if (kIsWeb && tab != 0) {
+                  await _catatDeltaMasterWeb(tab, item, baru);
                 } else {
-                  await _simpanCacheMasterSaatIni();
-                  unawaited(_sinkronMasterCloud());
+                  setState(() {
+                    if (item == null) {
+                      sumber.add(baru);
+                    } else {
+                      item.kode = baru.kode;
+                      item.nama = baru.nama;
+                      item.harga = baru.harga;
+                      item.tipeKendaraan = baru.tipeKendaraan;
+                    }
+                  });
+                  if (tab == 0) {
+                    await simpanDatabaseManual();
+                  } else {
+                    await _simpanCacheMasterSaatIni();
+                    unawaited(_sinkronMasterCloud());
+                  }
                 }
                 if (dc.mounted) Navigator.pop(dc);
               } catch (err) {
@@ -3606,6 +3789,7 @@ Terima kasih.
   // ============================================================
 
   Future<void> _siapkanNotifikasiSa() async {
+    if (kIsWeb) return;
     try {
       final messaging = FirebaseMessaging.instance;
       await messaging.requestPermission(alert: true, badge: true, sound: true);
@@ -3728,7 +3912,7 @@ Terima kasih.
             final milikSaIni = ecoEstimasi.any(
               (order) => (order['id'] ?? '').toString() == orderId,
             );
-            if (milikSaIni &&
+            if (!kIsWeb && milikSaIni &&
                 (record['harga_diisi_oleh'] ?? '').toString() == 'partman') {
               unawaited(
                 _localNotifications.show(
@@ -5817,7 +6001,7 @@ Terima kasih.
                 (payload.newRecord['order_status'] ?? record['order_status'] ?? '')
                     .toString();
 
-            if (statusBaru.isNotEmpty &&
+            if (!kIsWeb && statusBaru.isNotEmpty &&
                 statusLama.isNotEmpty &&
                 statusLama != statusBaru) {
               final customer =
